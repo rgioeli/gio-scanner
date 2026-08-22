@@ -62,6 +62,26 @@ export function PatternSidebar({
       <ul>{pattern.whatWouldInvalidate.map((w) => <li key={w}>{w}</li>)}</ul>
       <h3>Rule breakdown</h3>
       <ul>{pattern.breakdown.map((b) => <li key={b.name}>{b.name}: {b.note}</li>)}</ul>
+      {pattern.harmonicMath && (
+        <details className="coin-math">
+          <summary>Pattern Math</summary>
+          <p>Geometry: {pattern.harmonicMath.geometryValid ? "Valid" : "Invalid"}</p>
+          <p>Pivot quality {pattern.harmonicMath.pivotQuality}/100</p>
+          <p>PRZ quality {pattern.harmonicMath.przQuality}/100</p>
+          <p>Pattern quality {pattern.quality}/100</p>
+          <p>Tolerance {pattern.harmonicMath.tolerance} ({pattern.harmonicMath.profile})</p>
+          <ul>
+            {pattern.harmonicMath.checks.map((c) => (
+              <li key={c.name}>
+                {c.name}: {c.value == null ? "pending" : c.value.toFixed(3)} · {c.expected} · {c.pass ? "pass" : "fail"}
+              </li>
+            ))}
+          </ul>
+          {pattern.harmonicMath.prz.xa786 != null && <p>0.786 XA {pattern.harmonicMath.prz.xa786.toFixed(4)}</p>}
+          {pattern.harmonicMath.prz.bcProjection && <p>BC projection {pattern.harmonicMath.prz.bcProjection[0].toFixed(4)} – {pattern.harmonicMath.prz.bcProjection[1].toFixed(4)}</p>}
+          {pattern.harmonicMath.prz.abEqualsCd != null && <p>AB=CD {pattern.harmonicMath.prz.abEqualsCd.toFixed(4)}</p>}
+        </details>
+      )}
       {others.length > 0 && (
         <>
           <h3>Other possible interpretations</h3>

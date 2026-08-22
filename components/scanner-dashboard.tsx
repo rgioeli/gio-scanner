@@ -133,7 +133,34 @@ function oiValueText(item: MarketInstrument) {
 const SNAPSHOT_CACHE_KEY = "gio-scanner:last-snapshot";
 
 function isStubSnapshot(snapshot: MarketSnapshot) {
-  return snapshot.instruments.length > 0 && snapshot.instruments.every((item) => item.baselines["5m"].multiplier == null);
+  if (!snapshot.instruments.length) return true;
+  const ready = snapshot.instruments.filter((item) => item.baselines["5m"].multiplier != null).length;
+  return ready / snapshot.instruments.length < 0.25;
+}
+
+function snapshotReadyCount(snapshot: MarketSnapshot) {
+  return snapshot.instruments.filter((item) => item.baselines["5m"].multiplier != null).length;
+}
+
+function mergeSnapshots(current: MarketSnapshot, incoming: MarketSnapshot): MarketSnapshot {
+  const prev = new Map(current.instruments.map((item) => [item.symbol, item]));
+  const instruments = incoming.instruments.map((item) => {
+    const old = prev.get(item.symbol);
+    if (!old) return item;
+    const incomingBlank = item.baselines["5m"].multiplier == null && old.baselines["5m"].multiplier != null;
+    const incomingScoreDrop = old.score.total >= 8 && item.score.total < old.score.total * 0.35;
+    if (!incomingBlank && !incomingScoreDrop) return item;
+    return {
+      ...item,
+      baselines: old.baselines,
+      score: old.score,
+      condition: old.condition,
+      explanation: old.explanation,
+      rank: old.rank,
+      rankEvent: old.rankEvent,
+    };
+  });
+  return { ...incoming, instruments };
 }
 
 function readCachedSnapshot(): MarketSnapshot | null {
@@ -181,6 +208,15 @@ export function ScannerDashboard() {
           Date.now() - (current.updatedAt || 0) < 30 * 60_000
         ) {
           return current;
+        }
+        if (
+          current &&
+          snapshotReadyCount(data) + 8 < snapshotReadyCount(current) &&
+          Date.now() - (current.updatedAt || 0) < 15 * 60_000
+        ) {
+          const merged = mergeSnapshots(current, data);
+          if (merged.instruments.length) writeCachedSnapshot(merged);
+          return merged;
         }
         if (data.instruments.length) writeCachedSnapshot(data);
         return data;

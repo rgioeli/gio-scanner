@@ -91,7 +91,8 @@ button { cursor: pointer; }
 .coin-side .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .coin-side .cell { border: 1px solid #27272a; border-radius: 8px; padding: 10px; background: #18181b; }
 .coin-side .cell dt { color: #71717a; font-size: 11px; }
-.coin-side .cell dd { margin: 4px 0 0; color: #fafafa; }
+.coin-side details.coin-math { margin-top: 16px; }
+.coin-side details.coin-math summary { cursor: pointer; color: #a1a1aa; text-transform: uppercase; letter-spacing: .08em; font-size: 11px; }
 .coin-side .close { float: right; width: 32px; height: 32px; border: 1px solid #27272a; border-radius: 6px; background: transparent; color: #a1a1aa; }
 .coin-side .primary { margin-top: 16px; width: 100%; border: 0; border-radius: 8px; background: #fafafa; color: #09090b; padding: 8px; font-weight: 650; }
 .coin-analyze { border: 1px solid #27272a; border-radius: 12px; padding: 16px; }

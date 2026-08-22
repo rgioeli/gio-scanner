@@ -1,3 +1,5 @@
+import { evaluateCypher } from "./detectors/cypher";
+import { evaluateGartley } from "./detectors/gartley";
 import { completionHorizonBars, ppaiRecencyBars } from "./config";
 import type {
   DetectedPattern,
@@ -172,29 +174,58 @@ export function applyHarmonicLifecycle(pattern: DetectedPattern, ctx: DetectorCo
       );
     }
 
+    const dPivotNow = afterC.find(
+      (p) =>
+        p.index === i &&
+        p.kind !== c.kind &&
+        przLow != null &&
+        przHigh != null &&
+        p.price >= przLow &&
+        p.price <= przHigh,
+    );
+    if (dPivotNow && x && a) {
+      const b = labeledPivot(pattern, "B");
+      if (b) {
+        const evaled =
+          pattern.type === "cypher"
+            ? evaluateCypher(x, a, b, c, atr, { ...dPivotNow, label: "D" })
+            : evaluateGartley(x, a, b, c, atr, { ...dPivotNow, label: "D" });
+        if (evaled.ok) {
+          return {
+            ...pattern,
+            formation: "VALIDATED",
+            formationProgress: 100,
+            stage: pattern.stageCount,
+            endTime: dPivotNow.time,
+            quality: evaled.quality,
+            harmonicMath: evaled.math,
+            pivots: [...pattern.pivots.filter((p) => p.label !== "D"), { ...dPivotNow, label: "D" }],
+            deathAt: undefined,
+            deathReason: undefined,
+            lifecycle: {
+              ...trace,
+              barsSinceLatestPivot: barsSinceC,
+              viewportEndIndex: i,
+              formation: "VALIDATED",
+              stillActiveReason: "D pivot completed inside the PRZ and full harmonic ratios passed",
+            },
+          };
+        }
+      }
+    }
+
     if (przLow != null && przHigh != null && bar.low <= przHigh && bar.high >= przLow) {
-      const dPivot: Pivot = {
-        time: bar.time,
-        price: (przLow + przHigh) / 2,
-        kind: dIsLow ? "low" : "high",
-        index: i,
-        label: "D",
-      };
-      return {
+      const nearState = "NEAR_COMPLETION" as const;
+      pattern = {
         ...pattern,
-        formation: "VALIDATED",
-        formationProgress: 100,
-        stage: pattern.stageCount,
-        endTime: bar.time,
-        pivots: [...pattern.pivots.filter((p) => p.label !== "D"), dPivot],
-        deathAt: undefined,
-        deathReason: undefined,
+        formation: nearState,
+        formationProgress: 90,
         lifecycle: {
           ...trace,
           barsSinceLatestPivot: barsSinceC,
           viewportEndIndex: i,
-          formation: "VALIDATED",
-          stillActiveReason: "D completed inside the PRZ within the structural window",
+          formation: nearState,
+          stillActiveReason: "Price is in the projected PRZ; waiting for a completed D pivot and full ratio validation",
         },
       };
     }

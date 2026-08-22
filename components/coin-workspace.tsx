@@ -7,6 +7,7 @@ import { PatternSidebar } from "@/components/pattern-sidebar";
 import dynamic from "next/dynamic";
 import type { AnalyzeResult } from "@/lib/analysis/bias-engine";
 import { formationLabel, patternName } from "@/lib/patterns/copy";
+import { planDisplay, type DisplayMode } from "@/lib/patterns/display";
 import { findPatterns } from "@/lib/patterns/engine";
 import type { DetectedPattern } from "@/lib/patterns/types";
 import { ALL_TIMEFRAMES, ANALYSIS_LOOKBACK, MAX_CANDLE_HISTORY, VIEWPORT_BUFFER } from "@/lib/timeframes";
@@ -32,6 +33,7 @@ export function CoinWorkspace({
   const [timeframe, setTimeframe] = useState<Timeframe>("15m");
   const [candles, setCandles] = useState<Candle[]>([]);
   const atMax = candles.length >= MAX_CANDLE_HISTORY;
+  const [displayMode, setDisplayMode] = useState<DisplayMode>("focus");
   const [showPatterns, setShowPatterns] = useState(true);
   const [showPpai, setShowPpai] = useState(true);
   const [filter, setFilter] = useState<"all" | "bullish" | "bearish" | "harmonic">("all");
@@ -165,6 +167,11 @@ export function CoinWorkspace({
     });
   }, [patterns, filter, showPatterns, showPpai]);
 
+  const displayPlan = useMemo(() => {
+    const last = candles[candles.length - 1];
+    return planDisplay(visibleCards, displayMode, selected?.id ?? null, 80, last?.time ?? 0, last?.close ?? 0);
+  }, [visibleCards, displayMode, selected, candles]);
+
   const openPattern = (item: DetectedPattern) => {
     setSelected(item);
     previousPrimary.current = item.id;
@@ -200,6 +207,8 @@ export function CoinWorkspace({
             {tf}
           </button>
         ))}
+        <button type="button" className={displayMode === "focus" ? "active" : ""} onClick={() => setDisplayMode("focus")}>Focus</button>
+        <button type="button" className={displayMode === "history" ? "active" : ""} onClick={() => setDisplayMode("history")}>History</button>
         <label>
           <input type="checkbox" checked={showPatterns} onChange={(e) => setShowPatterns(e.target.checked)} /> Patterns
         </label>
@@ -221,7 +230,8 @@ export function CoinWorkspace({
           <PatternChart
             candles={candles}
             patterns={visibleCards}
-            selectedId={selected?.id ?? primary?.id ?? null}
+            overlays={displayPlan.overlays}
+            selectedId={selected?.id ?? displayPlan.primary?.id ?? null}
             highlight={highlight}
             seriesKey={`${symbol}-${timeframe}`}
             onSelect={openPattern}
@@ -241,13 +251,13 @@ export function CoinWorkspace({
             <div><p>OI change</p><b>{instrument?.derivatives.openInterestChange == null ? UNAVAILABLE : `${instrument.derivatives.openInterestChange.toFixed(1)}%`}</b></div>
             <div><p>Funding</p><b>{instrument?.derivatives.fundingRate == null ? UNAVAILABLE : `${instrument.derivatives.fundingRate.toFixed(3)}%`}</b></div>
           </div>
-          {visibleCards.length > 0 && (
+          {displayPlan.overlays.length > 0 && (
             <div className="coin-cards">
-              {visibleCards.map((card) => (
-                <button key={card.id} type="button" className={selected?.id === card.id ? "active" : ""} onClick={() => openPattern(card)}>
-                  <b>{patternName(card.type)}</b>
-                  <span>{formationLabel(card)}</span>
-                  <small>Quality {card.quality}/100</small>
+              {displayPlan.overlays.map((card) => (
+                <button key={card.pattern.id} type="button" className={selected?.id === card.pattern.id ? "active" : ""} onClick={() => openPattern(card.pattern)}>
+                  <b>{patternName(card.pattern.type)}</b>
+                  <span>{formationLabel(card.pattern)}</span>
+                  <small>Quality {card.pattern.quality}/100</small>
                 </button>
               ))}
             </div>
@@ -272,8 +282,8 @@ export function CoinWorkspace({
           )}
         </div>
         <PatternSidebar
-          pattern={selected ?? primary}
-          others={visibleCards.filter((p) => p.id !== (selected ?? primary)?.id)}
+          pattern={selected ?? displayPlan.primary}
+          others={(displayPlan.overlays.find((o) => o.pattern.id === (selected ?? displayPlan.primary)?.id)?.cluster ?? []).filter((p) => p.id !== (selected ?? displayPlan.primary)?.id)}
           highlight={highlight}
           onClose={() => setSelected(null)}
           onHighlight={() => setHighlight((v) => !v)}

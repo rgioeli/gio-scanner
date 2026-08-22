@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createChart, type IChartApi, type ISeriesApi, type Logical, type UTCTimestamp } from "lightweight-charts";
 import type { Candle } from "@/lib/types";
 import { chartLabel, patternTheme } from "@/lib/patterns/style";
+import type { OverlayItem, OverlayRender } from "@/lib/patterns/display";
 import type { DetectedPattern } from "@/lib/patterns/types";
 
 type Pt = { x: number; y: number };
@@ -39,6 +40,7 @@ function measurePane(wrap: HTMLElement, host: HTMLElement): Pane {
 export function PatternChart({
   candles,
   patterns,
+  overlays,
   selectedId,
   highlight,
   seriesKey,
@@ -47,6 +49,7 @@ export function PatternChart({
 }: {
   candles: Candle[];
   patterns: DetectedPattern[];
+  overlays?: OverlayItem[];
   selectedId: string | null;
   highlight: boolean;
   seriesKey: string;
@@ -99,8 +102,13 @@ export function PatternChart({
 
   const refresh = useCallback(() => {
     if (wrap.current && host.current) setPane(measurePane(wrap.current, host.current));
-    setShapes(buildShapes(patterns, selectedId, highlight, toPoint, candlesRef.current));
-  }, [patterns, selectedId, highlight, toPoint]);
+    const logical = chart.current?.timeScale().getVisibleLogicalRange();
+    const bars = logical ? Number(logical.to) - Number(logical.from) : 80;
+    const items = overlays?.length
+      ? overlays
+      : patterns.map((pattern) => ({ pattern, render: "full" as OverlayRender, showLevels: true, cluster: [pattern] }));
+    setShapes(buildShapes(items, selectedId, highlight, toPoint, bars));
+  }, [patterns, overlays, selectedId, highlight, toPoint]);
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -246,6 +254,14 @@ export function PatternChart({
       >
         {shapes.map((shape) => (
           <g key={shape.id} opacity={shape.dim ? 0.2 : 1}>
+            {shape.marker && (
+              <g className="coin-hit" onClick={() => onSelect(shape.pattern)}>
+                <polygon points={shape.marker.diamond} fill={shape.stroke} stroke="#0b0f14" strokeWidth="1.2" />
+                <text x={shape.marker.x + 10} y={shape.marker.y + 4} fill={shape.text} fontSize="11" fontWeight="700">
+                  ◆ {shape.marker.title}
+                </text>
+              </g>
+            )}
             {shape.polygon && (
               <polygon
                 points={shape.polygon}
@@ -292,32 +308,63 @@ export function PatternChart({
           </g>
         ))}
       </svg>
-      {patterns.length === 0 && <div className="coin-empty-tag">No meaningful pattern developing on this view</div>}
+      {patterns.length === 0 && (!overlays || overlays.length === 0) && <div className="coin-empty-tag">No meaningful pattern developing on this view</div>}
     </div>
   );
 }
 
+function capRender(render: OverlayRender, bars: number, selected: boolean): OverlayRender {
+  if (selected) return render === "marker" ? "full" : render;
+  if (bars >= 140) return render === "full" ? "simple" : "marker";
+  if (bars >= 48 && render === "full") return "simple";
+  return render;
+}
+
 function buildShapes(
-  patterns: DetectedPattern[],
+  items: OverlayItem[],
   selectedId: string | null,
   highlight: boolean,
   toPoint: (time: number, price: number) => Pt | null,
-  candles: Candle[],
+  visibleBars: number,
 ) {
-  void candles;
-  return patterns.map((pattern) => {
+  return items.map((item) => {
+    const pattern = item.pattern;
     const theme = patternTheme(pattern);
     const dashed = isPpai(pattern);
     const active = pattern.id === selectedId;
     const dim = Boolean(highlight && selectedId && !active);
+    const render = capRender(item.render, visibleBars, active);
     const pts: Array<Pt & { label?: string }> = [];
     for (const pv of pattern.pivots) {
       const pt = toPoint(pv.time, pv.price);
       if (pt) pts.push({ ...pt, label: pv.label });
     }
+    const lastPt = pts.at(-1);
+    if (render === "marker") {
+      const anchor = lastPt ?? pts[0];
+      const diamond = anchor
+        ? `${anchor.x},${anchor.y - 7} ${anchor.x + 6},${anchor.y} ${anchor.x},${anchor.y + 7} ${anchor.x - 6},${anchor.y}`
+        : "";
+      return {
+        id: pattern.id,
+        pattern,
+        fill: theme.fill,
+        stroke: theme.stroke,
+        text: theme.text,
+        dashed,
+        active,
+        dim,
+        polygon: "",
+        lines: [],
+        points: [],
+        label: null,
+        marker: anchor ? { x: anchor.x, y: anchor.y, diamond, title: chartLabel(pattern).replace("PPAi · ", "") } : null,
+      };
+    }
 
     const lines: { x1: number; y1: number; x2: number; y2: number; color: string; dashed?: boolean }[] = [];
     for (const line of pattern.geometry.lines) {
+      if (render === "simple" && line.role !== "structure") continue;
       const from = toPoint(line.from.time, line.from.price);
       const to = toPoint(line.to.time, line.to.price);
       if (!from || !to) continue;
@@ -332,21 +379,21 @@ function buildShapes(
     }
 
     let polygon = "";
-    if (pattern.category === "harmonic") {
+    if (render === "full" && pattern.category === "harmonic") {
       const body = pts.filter((p) => p.label !== "D").slice(0, 5);
       if (body.length >= 3) polygon = body.map((p) => `${p.x},${p.y}`).join(" ");
-    } else if (pattern.geometry.zones.length) {
+    } else if (render === "full" && pattern.geometry.zones.length) {
       const zone = pattern.geometry.zones[0]!;
       const a = toPoint(zone.fromTime, zone.high);
       const b = toPoint(zone.toTime, zone.high);
       const c = toPoint(zone.toTime, zone.low);
       const d = toPoint(zone.fromTime, zone.low);
       if (a && b && c && d) polygon = `${a.x},${a.y} ${b.x},${b.y} ${c.x},${c.y} ${d.x},${d.y}`;
-    } else if (pts.length >= 3) {
-      polygon = pts.map((item) => `${item.x},${item.y}`).join(" ");
+    } else if (render === "full" && pts.length >= 3) {
+      polygon = pts.map((row) => `${row.x},${row.y}`).join(" ");
     }
 
-    if (active || pattern.confirmation === "CONFIRMED") {
+    if (item.showLevels && render === "full") {
       const right = pts[pts.length - 1];
       const left = pts[0];
       const level = (price: number | null, color: string) => {
@@ -372,8 +419,9 @@ function buildShapes(
       dim,
       polygon,
       lines,
-      points: pts,
+      points: render === "full" ? pts : pts.slice(0, 3),
       label: labelPt ? { x: labelPt.x, y: labelPt.y - 22, title: chartLabel(pattern) } : null,
+      marker: null,
     };
   });
 }

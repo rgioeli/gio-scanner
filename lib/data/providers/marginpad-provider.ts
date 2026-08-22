@@ -532,6 +532,14 @@ export class MarginPadProvider implements MarketProvider {
 
   private async persist(force = false) {
     if (!this.instruments.length) return;
+    try {
+      const existing = await loadCollectorState();
+      const incomingReady = this.instruments.filter((item) => item.baselines["5m"].multiplier != null).length;
+      const existingReady = existing?.snapshot.instruments.filter((item) => item.baselines["5m"].multiplier != null).length ?? 0;
+      if (existing && existingReady > incomingReady + 8 && Date.now() - existing.savedAt < 15 * 60_000) return;
+    } catch {
+      /* write anyway */
+    }
     if (!force && Date.now() - this.lastPersistAt < 1_000) return;
     this.lastPersistAt = Date.now();
     try {

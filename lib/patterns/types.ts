@@ -93,6 +93,27 @@ export interface DetectedPattern {
   deathAt?: number;
   deathReason?: string;
   lifecycle?: LifecycleTrace;
+  harmonicMath?: HarmonicMath;
+  displayRelevance?: number;
+}
+
+export interface HarmonicCheck {
+  name: string;
+  value: number | null;
+  expected: string;
+  pass: boolean;
+  note: string;
+}
+
+export interface HarmonicMath {
+  family: "gartley" | "cypher";
+  profile: "STRICT" | "STANDARD";
+  tolerance: number;
+  geometryValid: boolean;
+  pivotQuality: number;
+  przQuality: number;
+  checks: HarmonicCheck[];
+  prz: { xa786: number | null; bcProjection: [number, number] | null; abEqualsCd: number | null; low: number; high: number };
 }
 
 export interface LifecycleTrace {
@@ -126,6 +147,9 @@ export interface PatternConfig {
   pivotStrength: number;
   maxFlagBars: number;
   expireBars: number;
+  fibProfile: "STRICT" | "STANDARD";
+  clusterTimeOverlap: number;
+  clusterPriceOverlap: number;
   gartley: HarmonicRatios;
   cypher: HarmonicRatios;
 }
@@ -137,6 +161,7 @@ export interface HarmonicRatios {
   cdBc?: [number, number];
   adXa?: [number, number];
   cdXc?: [number, number];
+  abCd?: [number, number];
   tolerance: number;
 }
 

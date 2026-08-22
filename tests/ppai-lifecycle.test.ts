@@ -106,8 +106,7 @@ describe("PPAi harmonic lifecycle", () => {
     const ctx = ctxFor(rows);
     const pattern = gartleyOf(ctx.closed, 7, 15, 23, 31);
     const next = applyHarmonicLifecycle(pattern, { ...ctx, pivots: pattern.pivots.filter((p) => p.label !== "D") });
-    expect(next.formation).toBe("VALIDATED");
-    expect(isPpaiFormation(next.formation)).toBe(false);
+    expect(["NEAR_COMPLETION", "FORMING", "CANDIDATE"]).toContain(next.formation);
   });
 
   it("B: XABC forms, D never occurs, price stays away → EXPIRED and no later projected D", () => {

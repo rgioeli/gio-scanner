@@ -22,10 +22,12 @@ export interface PersistedCollectorState {
 
 export interface LeaderLock {
   pid: number;
+  instanceId: string;
   heartbeat: number;
 }
 
 const LOCK_STALE_MS = 20_000;
+const INSTANCE_ID = `${os.hostname()}:${process.pid}`;
 let resolvedDir: string | undefined;
 
 async function probeDir(dir: string) {
@@ -106,14 +108,12 @@ export async function loadSharedSnapshot(): Promise<MarketSnapshot | null> {
   }
 }
 
-function pidAlive(pid: number) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+function ownsLock(lock: LeaderLock | null) {
+  return Boolean(lock && (lock.instanceId === INSTANCE_ID || lock.pid === process.pid));
+}
+
+function lockFresh(lock: LeaderLock | null, now = Date.now()) {
+  return Boolean(lock && now - lock.heartbeat < LOCK_STALE_MS);
 }
 
 async function readLock(): Promise<LeaderLock | null> {
@@ -124,18 +124,22 @@ async function readLock(): Promise<LeaderLock | null> {
   }
 }
 
+function lockPayload(now = Date.now()): LeaderLock {
+  return { pid: process.pid, instanceId: INSTANCE_ID, heartbeat: now };
+}
+
 export async function acquireLeaderLock(): Promise<boolean> {
   await getDataDir();
   const now = Date.now();
   const file = await lockPath();
   const existing = await readLock();
-  if (existing?.pid === process.pid) {
-    await atomicWrite(file, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock));
+  if (ownsLock(existing)) {
+    await atomicWrite(file, JSON.stringify(lockPayload(now)));
     return true;
   }
-  if (existing && pidAlive(existing.pid) && now - existing.heartbeat < LOCK_STALE_MS) {
-    return false;
-  }
+  // Heartbeat only. Do not use pidAlive — it is wrong across containers/PID namespaces
+  // and is how production workers steal the collector and reset scores.
+  if (lockFresh(existing, now)) return false;
   if (existing) {
     try {
       await rm(file, { force: true });
@@ -144,26 +148,26 @@ export async function acquireLeaderLock(): Promise<boolean> {
     }
   }
   try {
-    await writeFile(file, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock), {
-      encoding: "utf8",
-      flag: "wx",
-    });
+    await writeFile(file, JSON.stringify(lockPayload(now)), { encoding: "utf8", flag: "wx" });
     return true;
   } catch {
     const raced = await readLock();
-    return Boolean(raced && raced.pid === process.pid);
+    return ownsLock(raced);
   }
 }
 
 export async function heartbeatLeaderLock() {
   const existing = await readLock();
-  if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && Date.now() - existing.heartbeat < LOCK_STALE_MS) {
+  if (existing && !ownsLock(existing) && lockFresh(existing)) return;
+  if (existing && !ownsLock(existing) && !lockFresh(existing)) {
+    // Do not steal from heartbeat. Only acquireLeaderLock may take over a stale lock.
     return;
   }
-  await atomicWrite(await lockPath(), JSON.stringify({ pid: process.pid, heartbeat: Date.now() } satisfies LeaderLock));
+  if (!ownsLock(existing) && existing) return;
+  await atomicWrite(await lockPath(), JSON.stringify(lockPayload()));
 }
 
 export async function releaseLeaderLock() {
   const existing = await readLock();
-  if (existing?.pid === process.pid) await rm(await lockPath(), { force: true });
+  if (ownsLock(existing)) await rm(await lockPath(), { force: true });
 }

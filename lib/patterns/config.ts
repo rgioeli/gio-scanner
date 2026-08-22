@@ -10,22 +10,33 @@ export const patternConfig: PatternConfig = {
   pivotStrength: 3,
   maxFlagBars: 48,
   expireBars: 80,
+  fibProfile: "STANDARD",
+  clusterTimeOverlap: 0.45,
+  clusterPriceOverlap: 0.4,
   gartley: {
-    // Standard Gartley: AB 0.618 XA, BC 0.382–0.886 AB, CD 1.272–1.618 BC, AD 0.786 XA
     abXa: [0.55, 0.68],
     bcAb: [0.382, 0.886],
-    cdBc: [1.13, 1.72],
+    cdBc: [1.272, 1.618],
     adXa: [0.74, 0.83],
-    tolerance: 0.04,
+    abCd: [0.72, 1.28],
+    tolerance: 0.035,
   },
   cypher: {
-    // Darren Oglesbee Cypher: AB 0.382–0.618 XA, BC 1.130–1.414 XA, CD 0.786 XC
     abXa: [0.382, 0.618],
     bcXa: [1.13, 1.414],
     cdXc: [0.75, 0.82],
-    tolerance: 0.04,
+    tolerance: 0.035,
   },
 };
+
+export const FIB_TOLERANCE = {
+  STRICT: 0.018,
+  STANDARD: 0.035,
+} as const;
+
+export function activeTolerance(profile: "STRICT" | "STANDARD" = patternConfig.fibProfile): number {
+  return FIB_TOLERANCE[profile];
+}
 
 export const analysisWeights = {
   weakCandidate: 0,

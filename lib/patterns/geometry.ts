@@ -29,6 +29,28 @@ export function findPivots(candles: Candle[], strength = 3): Pivot[] {
   return pivots;
 }
 
+export function findSignificantPivots(candles: Candle[], strength = 3, vol = 0, minAtrMult = 0.45): Pivot[] {
+  const raw = findPivots(candles, strength);
+  if (!raw.length) return raw;
+  const floor = Math.max(vol * minAtrMult, (candles[0] ? Math.abs(candles[0].high - candles[0].low) : 0) * 0.2);
+  const out: Pivot[] = [];
+  for (const p of raw) {
+    const prev = out[out.length - 1];
+    if (!prev) {
+      out.push(p);
+      continue;
+    }
+    if (Math.abs(p.price - prev.price) < floor) continue;
+    if (p.kind === prev.kind) {
+      const moreExtreme = p.kind === "high" ? p.price > prev.price : p.price < prev.price;
+      if (moreExtreme) out[out.length - 1] = p;
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
 export function slope(a: Pivot, b: Pivot): number {
   const dt = b.time - a.time;
   return dt === 0 ? 0 : (b.price - a.price) / dt;

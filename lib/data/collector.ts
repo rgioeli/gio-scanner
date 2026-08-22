@@ -56,9 +56,11 @@ async function bootProvider(): Promise<MarketProvider> {
 
   const cached = await loadSharedSnapshot();
   const isLeader = await acquireLeaderLock();
-  // Never sit in replica mode with nothing to follow — that is how production can spin forever.
-  const followOnly = !isLeader && Boolean(cached?.instruments.length);
+  const followOnly = !isLeader;
   const provider = followOnly ? new SharedSnapshotProvider() : createLiveProvider();
+  console.info(
+    `[Collector] Starting ${followOnly ? "replica" : "leader"} provider=${runtimeConfig.dataProvider} pid=${process.pid} cached=${cached?.instruments.length ?? 0}`,
+  );
   console.info(
     `[Collector] Starting ${followOnly ? "replica" : "leader"} provider=${runtimeConfig.dataProvider} pid=${process.pid}`,
   );
