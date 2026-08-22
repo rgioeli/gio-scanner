@@ -1,5 +1,6 @@
+import { TIMEFRAME_MS } from "@/lib/timeframes";
 import { explainMarket, classifyCondition, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
-import type { Candle, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
+import type { Candle, CandleQuery, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 const seeds = [
   ["BTCUSDT", "BTC", 104_800], ["ETHUSDT", "ETH", 3_550], ["SOLUSDT", "SOL", 184], ["XRPUSDT", "XRP", 0.61], ["DOGEUSDT", "DOGE", 0.18], ["BNBUSDT", "BNB", 710], ["ADAUSDT", "ADA", 0.43], ["AVAXUSDT", "AVAX", 25], ["LINKUSDT", "LINK", 16], ["SUIUSDT", "SUI", 3.1], ["PEPEUSDT", "PEPE", 0.000011], ["WIFUSDT", "WIF", 1.4],
@@ -28,5 +29,18 @@ export class DemoProvider implements MarketProvider {
     this.instruments = rankMarkets(raw, previous); this.listeners.forEach((listener) => listener());
   }
   getSnapshot(): MarketSnapshot { return { mode: "demo", status: "demo", updatedAt: Date.now(), instruments: this.instruments, message: "DEMO DATA — NOT LIVE MARKET DATA", source: "demo", sourceLabel: "Simulated demo data" }; }
-  async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> { const instrument = this.instruments.find((item) => item.symbol === symbol); const base = instrument?.price ?? 100; const minutes = { "5m": 5, "15m": 15, "1h": 60, "4h": 240 }[timeframe]; const seed = hash(symbol); return Array.from({ length: 72 }, (_, index) => { const time = Date.now() - (71 - index) * minutes * 60_000; const open = base * (1 + wave(seed, this.tick + index - 72, 7) / 100); const close = base * (1 + wave(seed, this.tick + index - 71, 7) / 100); return { time, open, close, high: Math.max(open, close) * 1.004, low: Math.min(open, close) * 0.996, volume: (instrument?.volumeUsd ?? 1_000_000) * (0.4 + Math.abs(wave(seed, index, 3))) }; }); }
+  async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
+    const instrument = this.instruments.find((item) => item.symbol === symbol);
+    const base = instrument?.price ?? 100;
+    const step = TIMEFRAME_MS[timeframe];
+    const seed = hash(symbol);
+    const count = Math.min(query.limit ?? 240, 500);
+    const last = query.before ?? Date.now();
+    return Array.from({ length: count }, (_, index) => {
+      const time = last - (count - 1 - index) * step;
+      const open = base * (1 + wave(seed, this.tick + index - count, 7) / 100);
+      const close = base * (1 + wave(seed, this.tick + index - count + 1, 7) / 100);
+      return { time, open, close, high: Math.max(open, close) * 1.004, low: Math.min(open, close) * 0.996, volume: (instrument?.volumeUsd ?? 1_000_000) * (0.4 + Math.abs(wave(seed, index, 3))) };
+    });
+  }
 }

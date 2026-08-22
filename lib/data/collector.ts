@@ -34,7 +34,7 @@ class WarmSnapshotProvider implements MarketProvider {
   getSnapshot() {
     return this.snapshot;
   }
-  async getCandles(_symbol: string, _timeframe: Timeframe): Promise<Candle[]> {
+  async getCandles(_symbol: string, _timeframe: Timeframe, _query?: import("@/lib/types").CandleQuery): Promise<Candle[]> {
     return [];
   }
 }

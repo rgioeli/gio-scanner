@@ -1,7 +1,8 @@
 import { providerLabels, runtimeConfig } from "@/lib/config";
 import { loadCollectorState, saveCollectorState, type PersistedCollectorState } from "@/lib/data/shared-store";
 import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
-import type { Candle, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
+import { MAX_CANDLE_HISTORY, MARGINPAD_INTERVAL } from "@/lib/timeframes";
+import type { Candle, CandleQuery, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 type ScreenerRow = { s: string; p: number; chg: number; vol: number; f: number; oi: number };
 type FundingRow = { s: string; funding: number; price: number; chg24h: number; oiUsd: number };
@@ -11,7 +12,7 @@ type LiqEvent = { ts: number; exchange: string; symbol: string; side: string; pr
 
 type Envelope<T> = { ok?: boolean; data?: T; error?: { message?: string }; ts?: number };
 
-const INTERVAL: Record<Timeframe, string> = { "5m": "5", "15m": "15", "1h": "60", "4h": "240" };
+const INTERVAL = MARGINPAD_INTERVAL;
 const REQUEST_GAP_MS = 1_050;
 const KLINE_PAGES_TARGET = 5;
 const KLINE_REFRESH_BATCH = 4;
@@ -595,9 +596,27 @@ export class MarginPadProvider implements MarketProvider {
     };
   }
 
-  async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> {
+  async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
     const base = symbol.replace(/USDT$/i, "").toUpperCase();
-    const rows = await this.fetchKlines(base, `interval=${INTERVAL[timeframe]}`);
-    return rows.map((row) => this.toCandle(row)).slice(-160);
+    const limit = Math.min(query.limit ?? 240, MAX_CANDLE_HISTORY);
+    const interval = INTERVAL[timeframe];
+    const merged: Candle[] = [];
+    let end = query.before;
+    while (merged.length < limit) {
+      const qs = end != null ? `interval=${interval}&end=${end}` : `interval=${interval}`;
+      const rows = await this.fetchKlines(base, qs);
+      if (!rows.length) break;
+      const page = rows.map((row) => this.toCandle(row)).sort((a, b) => a.time - b.time);
+      const oldest = page[0]!.time;
+      for (const candle of page) {
+        if (!merged.some((item) => item.time === candle.time)) merged.push(candle);
+      }
+      merged.sort((a, b) => a.time - b.time);
+      const nextEnd = oldest - 1;
+      if (end != null && nextEnd >= end) break;
+      end = nextEnd;
+      if (page.length < 40) break;
+    }
+    return merged.slice(-limit);
   }
 }

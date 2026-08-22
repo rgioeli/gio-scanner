@@ -1,6 +1,7 @@
 import { runtimeConfig } from "@/lib/config";
 import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
-import type { Candle, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
+import { BINANCE_INTERVAL, MAX_CANDLE_HISTORY } from "@/lib/timeframes";
+import type { Candle, CandleQuery, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 type Ticker = { symbol: string; quoteVolume: string; lastPrice: string; priceChangePercent: string };
 type Kline = [number, string, string, string, string, string, number, string];
@@ -345,8 +346,11 @@ export class BinanceProvider implements MarketProvider {
     };
   }
 
-  async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> {
-    const rows = await this.request<Kline[]>(`/fapi/v1/klines?symbol=${symbol}&interval=${timeframe}&limit=160`);
+  async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
+    const limit = Math.min(query.limit ?? 240, 1500);
+    const interval = BINANCE_INTERVAL[timeframe];
+    const end = query.before ? `&endTime=${query.before}` : "";
+    const rows = await this.request<Kline[]>(`/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(limit, MAX_CANDLE_HISTORY)}${end}`);
     return rows.map((row) => ({ time: row[0], open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]), volume: Number(row[7]) }));
   }
 }

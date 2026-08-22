@@ -1,5 +1,5 @@
-import { loadCollectorState, loadSharedSnapshot } from "@/lib/data/shared-store";
-import type { Candle, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
+import { loadSharedSnapshot } from "@/lib/data/shared-store";
+import type { Candle, CandleQuery, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 export class SharedSnapshotProvider implements MarketProvider {
   private snapshot: MarketSnapshot = {
@@ -46,16 +46,9 @@ export class SharedSnapshotProvider implements MarketProvider {
     return this.snapshot;
   }
 
-  async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> {
-    const state = await loadCollectorState();
-    const series = state?.candles.find(([item]) => item === symbol.toUpperCase())?.[1] ?? [];
-    const minutes = { "5m": 5, "15m": 15, "1h": 60, "4h": 240 }[timeframe];
-    const step = minutes / 5;
-    if (step <= 1) return series.slice(-160);
-    const sampled: Candle[] = [];
-    for (let index = series.length - 1; index >= 0 && sampled.length < 160; index -= step) {
-      sampled.push(series[index]!);
-    }
-    return sampled.reverse();
+  async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
+    const { MarginPadProvider } = await import("@/lib/data/providers/marginpad-provider");
+    const live = new MarginPadProvider();
+    return live.getCandles(symbol, timeframe, query);
   }
 }

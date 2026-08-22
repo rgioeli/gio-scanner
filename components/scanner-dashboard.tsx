@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
@@ -155,22 +156,19 @@ function writeCachedSnapshot(snapshot: MarketSnapshot) {
 }
 
 export function ScannerDashboard() {
-  const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
-  const [selected, setSelected] = useState<MarketInstrument | null>(null);
+  const router = useRouter();
+  const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(() =>
+    typeof window === "undefined" ? null : readCachedSnapshot(),
+  );
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [minimumVolume, setMinimumVolume] = useState(0);
   const [eventState, setEventState] = useState<
     "connecting" | "connected" | "failed"
-  >("connecting");
+  >(() => (typeof window !== "undefined" && readCachedSnapshot() ? "connected" : "connecting"));
   useEffect(() => {
     let active = true;
     let errors = 0;
-    const cached = readCachedSnapshot();
-    if (cached) {
-      setSnapshot(cached);
-      setEventState("connected");
-    }
     const applySnapshot = (data: MarketSnapshot) => {
       if (!active) return;
       setSnapshot((current) => {
@@ -187,9 +185,6 @@ export function ScannerDashboard() {
         if (data.instruments.length) writeCachedSnapshot(data);
         return data;
       });
-      setSelected((current) =>
-        current ? (data.instruments.find((item) => item.symbol === current.symbol) ?? current) : null,
-      );
     };
     fetch("/api/market")
       .then((response) => response.json())
@@ -419,7 +414,7 @@ export function ScannerDashboard() {
                   <MarketRow
                     key={item.symbol}
                     item={item}
-                    onOpen={() => setSelected(item)}
+                    onOpen={() => router.push(`/coin/${item.symbol}`)}
                   />
                 ))}
               </tbody>
@@ -430,7 +425,7 @@ export function ScannerDashboard() {
               <MarketCard
                 key={item.symbol}
                 item={item}
-                onOpen={() => setSelected(item)}
+                onOpen={() => router.push(`/coin/${item.symbol}`)}
               />
             ))}
           </section>
@@ -441,9 +436,6 @@ export function ScannerDashboard() {
         activity does not guarantee that price will continue in the same
         direction.
       </footer>
-      {selected && (
-        <DetailPanel item={selected} onClose={() => setSelected(null)} />
-      )}
     </div>
   );
 }

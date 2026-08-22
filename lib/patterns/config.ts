@@ -1,0 +1,78 @@
+import type { PatternConfig, PatternCategory } from "./types";
+import type { Timeframe } from "@/lib/types";
+
+export const patternConfig: PatternConfig = {
+  minQuality: 62,
+  minCandidateQuality: 55,
+  primarySwitchMargin: 8,
+  flagRetraceMin: 0.22,
+  flagRetraceMax: 0.62,
+  pivotStrength: 3,
+  maxFlagBars: 48,
+  expireBars: 80,
+  gartley: {
+    // Standard Gartley: AB 0.618 XA, BC 0.382–0.886 AB, CD 1.272–1.618 BC, AD 0.786 XA
+    abXa: [0.55, 0.68],
+    bcAb: [0.382, 0.886],
+    cdBc: [1.13, 1.72],
+    adXa: [0.74, 0.83],
+    tolerance: 0.04,
+  },
+  cypher: {
+    // Darren Oglesbee Cypher: AB 0.382–0.618 XA, BC 1.130–1.414 XA, CD 0.786 XC
+    abXa: [0.382, 0.618],
+    bcXa: [1.13, 1.414],
+    cdXc: [0.75, 0.82],
+    tolerance: 0.04,
+  },
+};
+
+export const analysisWeights = {
+  weakCandidate: 0,
+  strongPpai: 0.25,
+  nearCompletion: 0.5,
+  validated: 1,
+  confirmed: 1.25,
+};
+
+export const HORIZON_BY_TF: Record<
+  Timeframe,
+  { harmonicMin: number; harmonicMax: number; harmonicXaFactor: number; recency: number; defaultExpire: number }
+> = {
+  "1m": { harmonicMin: 10, harmonicMax: 48, harmonicXaFactor: 1.0, recency: 18, defaultExpire: 36 },
+  "5m": { harmonicMin: 12, harmonicMax: 56, harmonicXaFactor: 1.0, recency: 22, defaultExpire: 40 },
+  "15m": { harmonicMin: 14, harmonicMax: 64, harmonicXaFactor: 0.9, recency: 26, defaultExpire: 48 },
+  "30m": { harmonicMin: 14, harmonicMax: 68, harmonicXaFactor: 0.9, recency: 26, defaultExpire: 52 },
+  "1h": { harmonicMin: 16, harmonicMax: 80, harmonicXaFactor: 0.85, recency: 30, defaultExpire: 56 },
+  "4h": { harmonicMin: 12, harmonicMax: 56, harmonicXaFactor: 0.8, recency: 22, defaultExpire: 40 },
+  "1d": { harmonicMin: 8, harmonicMax: 40, harmonicXaFactor: 0.75, recency: 14, defaultExpire: 28 },
+};
+
+export function completionHorizonBars(
+  timeframe: Timeframe,
+  category: PatternCategory,
+  structureBars: number,
+): number {
+  const spec = HORIZON_BY_TF[timeframe];
+  if (category === "harmonic") {
+    const raw = Math.round(Math.max(1, structureBars) * spec.harmonicXaFactor);
+    return Math.min(spec.harmonicMax, Math.max(spec.harmonicMin, raw));
+  }
+  return Math.min(spec.defaultExpire * 2, Math.max(Math.round(spec.defaultExpire * 0.5), Math.round(structureBars * 0.8) || spec.defaultExpire));
+}
+
+export function ppaiRecencyBars(timeframe: Timeframe, category: PatternCategory): number {
+  const spec = HORIZON_BY_TF[timeframe];
+  if (category === "harmonic") return spec.recency;
+  return Math.max(10, Math.round(spec.recency * 0.85));
+}
+
+export const mtfAuthority = {
+  "1d": 1.15,
+  "4h": 1.2,
+  "1h": 1.0,
+  "30m": 0.55,
+  "15m": 0.45,
+  "5m": 0.25,
+  "1m": 0.12,
+};

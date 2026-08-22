@@ -1,9 +1,21 @@
 export type DataMode = "live" | "demo";
 export type ConnectionStatus = "connecting" | "live" | "reconnecting" | "unavailable" | "demo";
 export type MarketCondition = "QUIET" | "ACTIVE" | "WATCH" | "MOMENTUM" | "HIGH RISK" | "LIQUIDATION EVENT";
-export type Timeframe = "5m" | "15m" | "1h" | "4h";
+export type Timeframe = "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
 
-export interface Candle { time: number; open: number; high: number; low: number; close: number; volume: number }
+export interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface CandleQuery {
+  before?: number;
+  limit?: number;
+}
 export interface VolumeBaseline { timeframe: "5m" | "15m" | "1h"; normalVolume: number | null; multiplier: number | null; sampleCount: number }
 export interface DerivativesData { openInterestUsd: number | null; openInterestChange: number | null; fundingRate: number | null; liquidationsUsd: number | null; liquidationStatus: "ready" | "collecting" | "unavailable" }
 export interface RankEvent { previousRank: number; currentRank: number; delta: number; enteredTopFive: boolean; at: number }
@@ -27,6 +39,6 @@ export interface MarketProvider {
   start(): Promise<void>;
   stop(): void;
   getSnapshot(): MarketSnapshot;
-  getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]>;
+  getCandles(symbol: string, timeframe: Timeframe, query?: CandleQuery): Promise<Candle[]>;
   subscribe?(listener: () => void): () => void;
 }
