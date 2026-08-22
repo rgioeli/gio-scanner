@@ -109,7 +109,7 @@ Totals only include events observed from the MarginPad feed since the collector 
 | `BINANCE_WS_URL` | `wss://fstream.binance.com/stream` | Binance stream URL (optional provider) |
 | `SCANNER_SYMBOL_LIMIT` | `50` | Monitored symbols |
 | `SCANNER_UPDATE_INTERVAL_MS` | `10000` | Server aggregation cadence |
-| `SCANNER_DATA_DIR` | `.data` | Shared snapshot/history files |
+| `SCANNER_DATA_DIR` | OS temp `gio-scanner` | Shared snapshot/history files |
 | `COURSE_*_URL` | empty | Reserved course lesson links |
 
 ## Production/Docker

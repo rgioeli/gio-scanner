@@ -54,19 +54,22 @@ async function bootProvider(): Promise<MarketProvider> {
     return provider;
   }
 
+  const cached = await loadSharedSnapshot();
   const isLeader = await acquireLeaderLock();
-  const provider = isLeader ? createLiveProvider() : new SharedSnapshotProvider();
+  // Never sit in replica mode with nothing to follow — that is how production can spin forever.
+  const followOnly = !isLeader && Boolean(cached?.instruments.length);
+  const provider = followOnly ? new SharedSnapshotProvider() : createLiveProvider();
   console.info(
-    `[Collector] Starting ${isLeader ? "leader" : "replica"} provider=${runtimeConfig.dataProvider} pid=${process.pid}`,
+    `[Collector] Starting ${followOnly ? "replica" : "leader"} provider=${runtimeConfig.dataProvider} pid=${process.pid}`,
   );
   await provider.start();
-  if (isLeader) await heartbeatLeaderLock();
+  if (!followOnly) await heartbeatLeaderLock();
   return provider;
 }
 
-export async function getCollector() {
+function ensureBoot() {
   const slot = runtimeSlot();
-  if (slot[RUNTIME_KEY]?.started) return slot[RUNTIME_KEY]!.started;
+  if (slot[RUNTIME_KEY]?.started) return slot[RUNTIME_KEY]!;
 
   const started = bootProvider().then((provider) => {
     const active = slot[RUNTIME_KEY];
@@ -81,6 +84,10 @@ export async function getCollector() {
     return provider;
   });
 
+  started.catch((error) => {
+    console.error("[Collector] Failed to start live provider", error);
+  });
+
   slot[RUNTIME_KEY] = {
     provider: new WarmSnapshotProvider(emptySnapshot()),
     started,
@@ -93,11 +100,25 @@ export async function getCollector() {
     }
   });
 
-  return started;
+  return slot[RUNTIME_KEY]!;
+}
+
+export function peekCollector(): MarketProvider | undefined {
+  return ensureBoot().provider;
+}
+
+export async function getCollector() {
+  const runtime = ensureBoot();
+  try {
+    return await runtime.started;
+  } catch (error) {
+    console.error("[Collector] Using in-process provider after start failure", error);
+    return runtime.provider;
+  }
 }
 
 export function subscribeToCollector(listener: () => void) {
-  const collector = runtimeSlot()[RUNTIME_KEY]?.provider;
+  const collector = peekCollector();
   if (collector?.subscribe) return collector.subscribe(listener);
   return () => {};
 }

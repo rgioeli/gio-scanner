@@ -1,4 +1,5 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { Candle, MarketSnapshot } from "@/lib/types";
 
@@ -24,7 +25,7 @@ export interface LeaderLock {
   heartbeat: number;
 }
 
-const DATA_DIR = process.env.SCANNER_DATA_DIR ?? path.join(process.cwd(), ".data");
+const DATA_DIR = process.env.SCANNER_DATA_DIR ?? path.join(os.tmpdir(), "gio-scanner");
 const STATE_PATH = path.join(DATA_DIR, "collector-state.json");
 const SNAPSHOT_PATH = path.join(DATA_DIR, "snapshot.json");
 const LOCK_PATH = path.join(DATA_DIR, "collector.lock");

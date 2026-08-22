@@ -158,6 +158,17 @@ export function ScannerDashboard() {
       .catch(() => {
         if (active) setEventState((state) => (state === "connected" ? state : "failed"));
       });
+    const poll = window.setInterval(() => {
+      if (!active) return;
+      fetch("/api/market")
+        .then((response) => response.json())
+        .then((data) => {
+          const snapshot = data as MarketSnapshot;
+          applySnapshot(snapshot);
+          if (snapshot.instruments.length) setEventState("connected");
+        })
+        .catch(() => undefined);
+    }, 2_000);
     const source = new EventSource("/api/market/stream");
     source.addEventListener("snapshot", (event) => {
       errors = 0;
@@ -170,6 +181,7 @@ export function ScannerDashboard() {
     };
     return () => {
       active = false;
+      window.clearInterval(poll);
       source.close();
     };
   }, []);

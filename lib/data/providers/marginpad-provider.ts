@@ -88,7 +88,25 @@ export class MarginPadProvider implements MarketProvider {
 
   private async request<T>(path: string, attempt = 1): Promise<T> {
     await this.throttle();
-    const response = await fetch(`${runtimeConfig.marginpadRestUrl}${path}`, { cache: "no-store", next: { revalidate: 0 } });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    let response: Response;
+    try {
+      response = await fetch(`${runtimeConfig.marginpadRestUrl}${path}`, {
+        cache: "no-store",
+        signal: controller.signal,
+        headers: { accept: "application/json" },
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      const message = error instanceof Error ? error.message : "network error";
+      if (attempt < MAX_RETRIES) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 1_000));
+        return this.request<T>(path, attempt + 1);
+      }
+      throw new Error(`MarginPad unreachable (${message}) for ${path}`);
+    }
+    clearTimeout(timer);
     if (response.status === 429 || response.status >= 500) {
       if (attempt < MAX_RETRIES) {
         const retryAfter = Number(response.headers.get("retry-after"));
