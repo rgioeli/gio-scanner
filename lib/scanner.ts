@@ -3,9 +3,12 @@ import type { DerivativesData, MarketCondition, MarketInstrument, MarketScore, V
 
 const round = (value: number) => Math.round(value * 100) / 100;
 export const median = (values: number[]) => { const sorted = values.filter(Number.isFinite).sort((a, b) => a - b); if (!sorted.length) return null; const mid = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2; };
+const MAX_VOLUME_MULTIPLIER = 20;
 export const volumeBaseline = (timeframe: "5m" | "15m" | "1h", currentVolume: number, comparableVolumes: number[]): VolumeBaseline => {
   const normalVolume = median(comparableVolumes);
-  return { timeframe, normalVolume, multiplier: normalVolume && normalVolume > 0 && comparableVolumes.length >= 3 ? currentVolume / normalVolume : null, sampleCount: comparableVolumes.length };
+  const raw = normalVolume && normalVolume > 0 && comparableVolumes.length >= 3 ? currentVolume / normalVolume : null;
+  const multiplier = raw != null && Number.isFinite(raw) && raw > 0 && raw <= MAX_VOLUME_MULTIPLIER ? raw : null;
+  return { timeframe, normalVolume, multiplier, sampleCount: comparableVolumes.length };
 };
 export const scoreMarket = (volumeMultiplier: number | null, price5m: number | null, oiChange: number | null, liquidations: number | null, acceleration = 0): MarketScore => {
   const { weights } = scannerConfig;

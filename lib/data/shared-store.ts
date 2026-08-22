@@ -57,6 +57,40 @@ async function getDataDir() {
   throw lastError instanceof Error ? lastError : new Error("No writable scanner data directory");
 }
 
+const STORE_EPOCH = "2026-08-22-v2";
+
+async function epochPath() {
+  return path.join(await getDataDir(), "store-epoch");
+}
+
+export async function clearCollectorState() {
+  await getDataDir();
+  await Promise.allSettled([
+    rm(await statePath(), { force: true }),
+    rm(await snapshotPath(), { force: true }),
+    rm(await lockPath(), { force: true }),
+  ]);
+}
+
+/** One-shot wipe of persisted snapshots so production cannot keep serving leftover numbers after deploy. */
+export async function ensureStoreEpoch() {
+  if (process.env.SCANNER_RESET_STATE === "1") {
+    console.warn("[Store] SCANNER_RESET_STATE=1 — clearing collector cache");
+    await clearCollectorState();
+  }
+  const marker = await epochPath();
+  let current = "";
+  try {
+    current = (await readFile(marker, "utf8")).trim();
+  } catch {
+    current = "";
+  }
+  if (current === STORE_EPOCH) return;
+  console.warn(`[Store] Resetting collector cache for epoch ${STORE_EPOCH}`);
+  await clearCollectorState();
+  await writeFile(marker, STORE_EPOCH, "utf8");
+}
+
 async function statePath() {
   return path.join(await getDataDir(), "collector-state.json");
 }
@@ -89,7 +123,13 @@ export async function loadCollectorState(): Promise<PersistedCollectorState | nu
   try {
     const raw = await readFile(await statePath(), "utf8");
     const parsed = JSON.parse(raw) as PersistedCollectorState;
-    if (parsed?.version !== 1 || !parsed.snapshot?.instruments?.length) return null;
+    if (parsed?.version !== 1 || !parsed.snapshot?.instruments.length) return null;
+    if (Date.now() - parsed.savedAt > 6 * 60 * 60_000) return null;
+    const wild = parsed.snapshot.instruments.some((item) => {
+      const mult = item.baselines["5m"].multiplier;
+      return (mult != null && (mult > 20 || !Number.isFinite(mult))) || item.score.total > 100;
+    });
+    if (wild) return null;
     return parsed;
   } catch {
     return null;

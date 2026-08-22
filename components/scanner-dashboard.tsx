@@ -130,7 +130,7 @@ function oiValueText(item: MarketInstrument) {
     : formatMoney(item.derivatives.openInterestUsd);
 }
 
-const SNAPSHOT_CACHE_KEY = "gio-scanner:last-snapshot";
+const SNAPSHOT_CACHE_KEY = "gio-scanner:last-snapshot:v2";
 
 function isStubSnapshot(snapshot: MarketSnapshot) {
   if (!snapshot.instruments.length) return true;

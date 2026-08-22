@@ -3,7 +3,7 @@ import { BinanceProvider } from "@/lib/data/providers/binance-provider";
 import { DemoProvider } from "@/lib/data/demo-provider";
 import { MarginPadProvider } from "@/lib/data/providers/marginpad-provider";
 import { SharedSnapshotProvider } from "@/lib/data/shared-snapshot-provider";
-import { acquireLeaderLock, heartbeatLeaderLock, loadSharedSnapshot } from "@/lib/data/shared-store";
+import { acquireLeaderLock, ensureStoreEpoch, heartbeatLeaderLock, loadSharedSnapshot } from "@/lib/data/shared-store";
 import type { Candle, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 const RUNTIME_KEY = "__gioScannerRuntime";
@@ -54,15 +54,13 @@ async function bootProvider(): Promise<MarketProvider> {
     return provider;
   }
 
+  await ensureStoreEpoch();
   const cached = await loadSharedSnapshot();
   const isLeader = await acquireLeaderLock();
   const followOnly = !isLeader;
   const provider = followOnly ? new SharedSnapshotProvider() : createLiveProvider();
   console.info(
     `[Collector] Starting ${followOnly ? "replica" : "leader"} provider=${runtimeConfig.dataProvider} pid=${process.pid} cached=${cached?.instruments.length ?? 0}`,
-  );
-  console.info(
-    `[Collector] Starting ${followOnly ? "replica" : "leader"} provider=${runtimeConfig.dataProvider} pid=${process.pid}`,
   );
   await provider.start();
   if (!followOnly) await heartbeatLeaderLock();
