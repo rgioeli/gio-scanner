@@ -153,6 +153,8 @@ function writeCachedSnapshot(snapshot: MarketSnapshot) {
     /* ignore quota / private mode */
   }
 }
+
+export function ScannerDashboard() {
   const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
   const [selected, setSelected] = useState<MarketInstrument | null>(null);
   const [query, setQuery] = useState("");
