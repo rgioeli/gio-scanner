@@ -27,6 +27,6 @@ export class DemoProvider implements MarketProvider {
     });
     this.instruments = rankMarkets(raw, previous); this.listeners.forEach((listener) => listener());
   }
-  getSnapshot(): MarketSnapshot { return { mode: "demo", status: "demo", updatedAt: Date.now(), instruments: this.instruments, message: "DEMO DATA — NOT LIVE MARKET DATA" }; }
+  getSnapshot(): MarketSnapshot { return { mode: "demo", status: "demo", updatedAt: Date.now(), instruments: this.instruments, message: "DEMO DATA — NOT LIVE MARKET DATA", source: "demo", sourceLabel: "Simulated demo data" }; }
   async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> { const instrument = this.instruments.find((item) => item.symbol === symbol); const base = instrument?.price ?? 100; const minutes = { "5m": 5, "15m": 15, "1h": 60, "4h": 240 }[timeframe]; const seed = hash(symbol); return Array.from({ length: 72 }, (_, index) => { const time = Date.now() - (71 - index) * minutes * 60_000; const open = base * (1 + wave(seed, this.tick + index - 72, 7) / 100); const close = base * (1 + wave(seed, this.tick + index - 71, 7) / 100); return { time, open, close, high: Math.max(open, close) * 1.004, low: Math.min(open, close) * 0.996, volume: (instrument?.volumeUsd ?? 1_000_000) * (0.4 + Math.abs(wave(seed, index, 3))) }; }); }
 }

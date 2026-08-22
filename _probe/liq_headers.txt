@@ -1,0 +1,18 @@
+HTTP/1.1 400 Bad Request
+Date: Fri, 21 Aug 2026 14:53:50 GMT
+Content-Type: application/json; charset=utf-8
+Content-Length: 78
+Connection: keep-alive
+Access-Control-Allow-Origin: *
+Cache-Control: no-store
+access-control-allow-headers: Content-Type, X-API-Key
+access-control-allow-methods: GET, POST, OPTIONS
+access-control-max-age: 86400
+x-ratelimit-limit: 60
+x-ratelimit-remaining: 59
+x-ratelimit-reset: 1787324040
+Report-To: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=IuiGXFpUWbg4GZCsQ4jiGoZ1grj3%2FH4NVqrCw8AdrYMCiXeqGkqmK2tCgvnmLB14FYNjSW0MkIBMlICTpwMXIRgXmBa3OqcfGCnCQ0ADZ29ewtnAIUMWlempXZ1UMwGRDi1ydZu5KJQIrQ%3D%3D"}]}
+Nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+Server: cloudflare
+CF-RAY: a2ea7832ce85f8ac-YYZ
+

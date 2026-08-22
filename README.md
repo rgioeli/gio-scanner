@@ -1,6 +1,6 @@
 # Market Activity Scanner
 
-A beginner-friendly Binance USDⓈ-M futures activity scanner. It explains unusual volume, short-term price movement, open interest, funding, and liquidation context without producing buy or sell signals.
+A beginner-friendly perpetual-futures activity scanner. It explains unusual volume, short-term price movement, open interest, funding, and liquidation context without producing buy or sell signals.
 
 ## Run locally
 
@@ -10,24 +10,96 @@ copy .env.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000`. The default is `DATA_MODE=live`, which connects to Binance's public USDⓈ-M futures market-data services. Set `DATA_MODE=demo` only when you explicitly need simulated data.
+Open `http://localhost:3000`. Defaults:
 
-## Live data
+- `DATA_MODE=live`
+- `DATA_PROVIDER=marginpad`
 
-The v1 provider uses Binance public USDⓈ-M Futures market data, so no API key or secret is needed. The collector selects the top 50 liquid USDT contracts, consumes a server-side combined 5-minute kline and `!forceOrder@arr` liquidation stream, refreshes ticker, open interest, and funding data server-side, and broadcasts a single shared SSE snapshot to connected browsers. The browser receives normalized scanner data only; it does not connect to Binance and no `NEXT_PUBLIC_*` secrets are used.
+Set `DATA_MODE=demo` (or `DATA_PROVIDER=demo`) only when you explicitly need simulated data. Live mode never silently falls back to demo.
 
-The first live session bootstraps 14 days of 5-minute OHLCV candles per monitored symbol, then compares the current 5m/15m/1h windows with the same time window on each prior day. The UI shows `Collecting baseline` until all 14 comparable periods are present. Liquidation totals only include events observed by the collector since it started, and remain `Collecting` until an event is observed—no historical liquidations are fabricated.
+## Selected live provider: MarginPad
+
+**Why MarginPad**
+
+| Option | Verdict |
+| --- | --- |
+| **MarginPad** | Chosen default. Free keyless market data, batch screener (~140 coins), funding, open interest, paginated 5m OHLCV, multi-exchange liquidation feed. Verified reachable from a U.S. runtime. |
+| Binance USDⓈ-M | Kept as an optional adapter (`DATA_PROVIDER=binance`). Returns HTTP **451** from restricted U.S. locations. |
+| Bybit | Public market API returned **403** country block from the same U.S. runtime. |
+| Loris Tools | Free tier is effectively BTC/ETH-only — too narrow for a 50-coin scanner. |
+| Xoomar Pulse | Strong free funding/OI batches, but no practical OHLCV/volume baseline for this scanner. |
+| Coinfuty | Useful futures metrics via MCP, but awkward as a primary Next.js REST provider and history timeframes lack 5m bars. |
+
+**Free tier**
+
+- Market-data endpoints are **keyless** (no credit card).
+- Documented IP budget about **60 requests/minute** (`X-RateLimit-*` headers).
+- Optional free paper-trading API key is **not required** for the scanner.
+
+**API key required:** No (for default live MarginPad mode)
+
+### Metrics supported (MarginPad)
+
+| Metric | Support |
+| --- | --- |
+| Price | Yes — screener / live price |
+| Volume (5m USD) | Yes — from 5m OHLCV (`vol × close`) |
+| OHLCV (5m / 15m / 1h / 4h) | Yes — `/api/v1/klines` with pagination for history |
+| Open interest (USD) | Yes — screener + `/api/v1/open-interest` |
+| OI change | Yes when the provider or consecutive snapshots supply it; otherwise `null` → UI “Unavailable from this provider” |
+| Funding | Yes — screener funding field |
+| Liquidations | Yes — session totals from `/api/v1/feed` (observed after collector start; no fabricated history) |
+
+**Coins:** Top liquid symbols from the MarginPad screener (default **50**, configurable).
+
+**Update frequency:** Server refresh every `SCANNER_UPDATE_INTERVAL_MS` (default **10s**), with paced requests (~1.1s gap) so steady-state traffic stays under ~60/min.
+
+**Architecture**
+
+```text
+MarginPad (or Binance / Demo)
+        ↓
+Provider adapter
+        ↓
+Normalized MarketSnapshot
+        ↓
+Scanner engine
+        ↓
+SSE `/api/market/stream`
+        ↓
+Next.js UI
+```
+
+The browser never calls MarginPad/Binance directly and never receives provider secrets.
+
+### Volume baseline
+
+The collector bootstraps ~14 days of 5-minute candles per monitored symbol (paginated MarginPad klines), then compares the current 5m/15m/1h windows with the same clock window on each prior day. The UI shows `Collecting baseline` until all 14 comparable periods exist. History is never fabricated.
+
+### Liquidations
+
+Totals only include events observed from the MarginPad feed since the collector started. Coins without an observed event stay `Collecting` while live; they are never filled with synthetic liquidation history.
+
+## Switching modes and providers
+
+| Setting | Effect |
+| --- | --- |
+| `DATA_MODE=live` + `DATA_PROVIDER=marginpad` | Default live path (U.S.-friendly) |
+| `DATA_MODE=live` + `DATA_PROVIDER=binance` | Direct Binance futures adapter (may be geo-blocked) |
+| `DATA_MODE=demo` or `DATA_PROVIDER=demo` | Explicit simulated preview data |
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATA_MODE` | `live` | `live` (default) or explicit `demo` provider |
-| `BINANCE_REST_URL` | `https://fapi.binance.com` | Binance USDⓈ-M REST base URL |
-| `BINANCE_WS_URL` | `wss://fstream.binance.com/stream` | Binance streaming URL |
-| `SCANNER_SYMBOL_LIMIT` | `50` | Number of liquid USDT perpetuals monitored |
+| `DATA_MODE` | `live` | `live` or explicit `demo` |
+| `DATA_PROVIDER` | `marginpad` | `marginpad`, `binance`, or `demo` |
+| `MARGINPAD_REST_URL` | `https://marginpad.io` | MarginPad API origin |
+| `BINANCE_REST_URL` | `https://fapi.binance.com` | Binance USDⓈ-M REST (optional provider) |
+| `BINANCE_WS_URL` | `wss://fstream.binance.com/stream` | Binance stream URL (optional provider) |
+| `SCANNER_SYMBOL_LIMIT` | `50` | Monitored symbols |
 | `SCANNER_UPDATE_INTERVAL_MS` | `10000` | Server aggregation cadence |
-| `COURSE_*_URL` | empty | Reserved links for future course lessons |
+| `COURSE_*_URL` | empty | Reserved course lesson links |
 
 ## Production/Docker
 
@@ -36,7 +108,7 @@ docker build -t volume-scanner .
 docker run --rm -p 3000:3000 --env-file .env.local volume-scanner
 ```
 
-Run a single persistent Node/Docker instance for v1. Its collector uses in-memory state, so shared state/horizontal scaling is deliberately deferred.
+Run a single persistent Node/Docker instance for v1. The collector keeps in-memory state, so horizontal scaling is deliberately deferred.
 
 ## Quality checks
 

@@ -13,7 +13,15 @@ export interface MarketInstrument {
   volumeUsd: number; baselines: Record<"5m" | "15m" | "1h", VolumeBaseline>; derivatives: DerivativesData;
   score: MarketScore; condition: MarketCondition; explanation: string; rank: number; rankEvent: RankEvent | null; updatedAt: number;
 }
-export interface MarketSnapshot { mode: DataMode; status: ConnectionStatus; updatedAt: number; instruments: MarketInstrument[]; message?: string }
+export interface MarketSnapshot {
+  mode: DataMode;
+  status: ConnectionStatus;
+  updatedAt: number;
+  instruments: MarketInstrument[];
+  message?: string;
+  source?: string;
+  sourceLabel?: string;
+}
 
 export interface MarketProvider {
   start(): Promise<void>;

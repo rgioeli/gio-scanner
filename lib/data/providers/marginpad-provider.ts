@@ -1,0 +1,515 @@
+import { providerLabels, runtimeConfig } from "@/lib/config";
+import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
+import type { Candle, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
+
+type ScreenerRow = { s: string; p: number; chg: number; vol: number; f: number; oi: number };
+type FundingRow = { s: string; funding: number; price: number; chg24h: number; oiUsd: number };
+type OiRow = { s: string; oiUsd: number; oiChg24h: number | null; price: number; chg24h: number };
+type MpCandle = { time: number; open: number; high: number; low: number; close: number; vol: number };
+type LiqEvent = { ts: number; exchange: string; symbol: string; side: string; price: number; qty: number; notional: number };
+
+type Envelope<T> = { ok?: boolean; data?: T; error?: { message?: string }; ts?: number };
+
+const INTERVAL: Record<Timeframe, string> = { "5m": "5", "15m": "15", "1h": "60", "4h": "240" };
+const REQUEST_GAP_MS = 1_050;
+const KLINE_PAGES_TARGET = 5;
+const KLINE_REFRESH_BATCH = 4;
+const HISTORY_TARGET = 4_100;
+const FAST_PUBLISH_EVERY = 5;
+const MAX_RETRIES = 3;
+const EQUITY_DENYLIST = new Set([
+  "SOXL", "SOXS", "AAPL", "AMZN", "TSLA", "NVDA", "MSFT", "META", "GOOG", "GOOGL", "AMD", "NFLX", "SPY", "QQQ",
+  "SNDK", "SPCX", "SKHYNIX", "SKHY", "SAMSUNG", "SNXX", "DRAM", "KORU", "CRCL", "XAU", "XAUT", "XAG", "XPT", "XPD",
+]);
+
+function isDeniedBase(base: string) {
+  return EQUITY_DENYLIST.has(base.toUpperCase());
+}
+
+class MarginPadHttpError extends Error {
+  status: number;
+  path: string;
+  constructor(status: number, path: string) {
+    super(`MarginPad request failed (${status}) for ${path}`);
+    this.status = status;
+    this.path = path;
+  }
+}
+
+export class MarginPadProvider implements MarketProvider {
+  private instruments: MarketInstrument[] = [];
+  private previousRanks = new Map<string, number>();
+  private candles = new Map<string, Candle[]>();
+  private interval: ReturnType<typeof setInterval> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+  private status: MarketSnapshot["status"] = "connecting";
+  private message = "Connecting to MarginPad public market data…";
+  private bases: string[] = [];
+  private screener = new Map<string, ScreenerRow>();
+  private funding = new Map<string, number>();
+  private openInterestUsd = new Map<string, number>();
+  private openInterestChange = new Map<string, number | null>();
+  private change24h = new Map<string, number>();
+  private prices = new Map<string, number>();
+  private liquidation = new Map<string, number>();
+  private liquidationObserved = new Set<string>();
+  private listeners = new Set<() => void>();
+  private lastDiagnosticAt = 0;
+  private lastRequestAt = 0;
+  private candleCursor = 0;
+  private backfillRunning = false;
+  private noKlines = new Set<string>();
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit() {
+    this.listeners.forEach((listener) => listener());
+  }
+
+  private diagnostic(message: string, force = false) {
+    if (force || Date.now() - this.lastDiagnosticAt >= 60_000) {
+      console.info(message);
+      this.lastDiagnosticAt = Date.now();
+    }
+  }
+
+  private async throttle() {
+    const wait = REQUEST_GAP_MS - (Date.now() - this.lastRequestAt);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    this.lastRequestAt = Date.now();
+  }
+
+  private async request<T>(path: string, attempt = 1): Promise<T> {
+    await this.throttle();
+    const response = await fetch(`${runtimeConfig.marginpadRestUrl}${path}`, { cache: "no-store", next: { revalidate: 0 } });
+    if (response.status === 429 || response.status >= 500) {
+      if (attempt < MAX_RETRIES) {
+        const retryAfter = Number(response.headers.get("retry-after"));
+        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : attempt * 1_500;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return this.request<T>(path, attempt + 1);
+      }
+    }
+    if (!response.ok) throw new MarginPadHttpError(response.status, path);
+    const payload = (await response.json()) as Envelope<T> | T;
+    if (payload && typeof payload === "object" && "ok" in payload) {
+      const envelope = payload as Envelope<T>;
+      if (envelope.ok === false) throw new Error(envelope.error?.message ?? `MarginPad error for ${path}`);
+      return envelope.data as T;
+    }
+    return payload as T;
+  }
+
+  private async fetchKlines(base: string, query = "interval=5"): Promise<MpCandle[]> {
+    if (this.noKlines.has(base)) return [];
+    try {
+      const rows = await this.request<MpCandle[]>(`/api/v1/klines?symbol=${encodeURIComponent(base)}&${query}`);
+      return Array.isArray(rows) ? rows : [];
+    } catch (error) {
+      if (error instanceof MarginPadHttpError && error.status === 404) {
+        this.noKlines.add(base);
+        this.diagnostic(`[MarginPad] No klines for ${base}; keeping price-only row`, true);
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  async start() {
+    this.stopped = false;
+    try {
+      // Only block on the fast live snapshot. Candle enrichment + 14-day baseline run in background.
+      await this.bootstrapUniverse();
+      this.interval = setInterval(() => void this.refresh(), runtimeConfig.updateIntervalMs);
+      void (async () => {
+        await this.enrichLatestCandles();
+        await this.backfillHistory();
+      })();
+    } catch (error) {
+      this.status = "unavailable";
+      this.message = error instanceof Error ? error.message : "Provider unavailable";
+      console.error("[MarginPad] Provider unavailable", error);
+      this.emit();
+      if (!this.stopped) this.retryTimer = setTimeout(() => void this.start(), 5_000);
+    }
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.interval) clearInterval(this.interval);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+  }
+
+  private toSymbol(base: string) {
+    return `${base.toUpperCase()}USDT`;
+  }
+
+  private candleBucket(timeMs = Date.now()) {
+    return Math.floor(timeMs / 300_000) * 300_000;
+  }
+
+  private toCandle(row: MpCandle): Candle {
+    const close = Number(row.close);
+    const baseVolume = Number(row.vol);
+    return {
+      time: Number(row.time) * 1_000,
+      open: Number(row.open),
+      high: Number(row.high),
+      low: Number(row.low),
+      close,
+      volume: Number.isFinite(baseVolume) && Number.isFinite(close) ? baseVolume * close : 0,
+    };
+  }
+
+  private seedStubCandle(base: string) {
+    const price = this.prices.get(base);
+    if (!Number.isFinite(price) || !price || price <= 0) return;
+    const symbol = this.toSymbol(base);
+    if (this.candles.get(symbol)?.length) return;
+    const time = this.candleBucket();
+    this.candles.set(symbol, [{ time, open: price, high: price, low: price, close: price, volume: 0 }]);
+  }
+
+  private mergeCandles(symbol: string, rows: MpCandle[]) {
+    const items = this.candles.get(symbol) ?? [];
+    for (const row of rows) {
+      const next = this.toCandle(row);
+      const existing = items.findIndex((item) => item.time === next.time);
+      if (existing >= 0) items[existing] = next;
+      else items.push(next);
+    }
+    items.sort((a, b) => a.time - b.time);
+    this.candles.set(symbol, items.slice(-HISTORY_TARGET));
+  }
+
+  private async loadLatestCandles(base: string) {
+    const rows = await this.fetchKlines(base, "interval=5");
+    if (rows.length) this.mergeCandles(this.toSymbol(base), rows);
+  }
+
+  private async loadOlderCandles(base: string, pages: number) {
+    if (this.noKlines.has(base)) return;
+    const symbol = this.toSymbol(base);
+    const existing = this.candles.get(symbol) ?? [];
+    let end = existing.length ? existing[0]!.time - 1 : undefined;
+    for (let page = 0; page < pages; page++) {
+      if (this.stopped) return;
+      const query = end != null ? `interval=5&end=${end}` : "interval=5";
+      const rows = await this.fetchKlines(base, query);
+      if (!rows.length) break;
+      this.mergeCandles(symbol, rows);
+      const oldest = rows.reduce((min, row) => Math.min(min, Number(row.time)), Number.POSITIVE_INFINITY);
+      const nextEnd = Math.floor(oldest * 1_000) - 1;
+      if (!Number.isFinite(oldest) || (end != null && nextEnd >= end)) break;
+      end = nextEnd;
+      if (rows.length < 50) break;
+    }
+  }
+
+  private selectBases(screenerRows: ScreenerRow[], oiCoins: OiRow[], fundingCoins: FundingRow[]) {
+    const screenerBases = new Set(screenerRows.map((row) => row.s.toUpperCase()));
+    const oiBases = new Set(oiCoins.map((row) => row.s.toUpperCase()));
+    const fundingBases = new Set(fundingCoins.map((row) => row.s.toUpperCase()));
+
+    // Prefer OI leaders that also appear on the screener — those almost always have klines.
+    const oiRanked = oiCoins
+      .filter((row) => row.s && Number(row.oiUsd) > 0 && !isDeniedBase(row.s) && screenerBases.has(row.s.toUpperCase()))
+      .sort((a, b) => Number(b.oiUsd) - Number(a.oiUsd));
+
+    if (oiRanked.length >= Math.min(10, runtimeConfig.symbolLimit)) {
+      return oiRanked.slice(0, runtimeConfig.symbolLimit).map((row) => row.s.toUpperCase());
+    }
+
+    const preferred = screenerRows.filter((row) => {
+      const base = row.s.toUpperCase();
+      if (isDeniedBase(base)) return false;
+      return oiBases.has(base) || fundingBases.has(base);
+    });
+    const pool = preferred.length >= Math.min(10, runtimeConfig.symbolLimit)
+      ? preferred
+      : screenerRows.filter((row) => !isDeniedBase(row.s));
+    return pool.slice(0, runtimeConfig.symbolLimit).map((row) => row.s.toUpperCase());
+  }
+
+  private async bootstrapUniverse() {
+    this.status = "connecting";
+    this.message = "Connecting to MarginPad public market data…";
+    this.emit();
+
+    const screener = await this.request<{ rows: ScreenerRow[] }>("/api/v1/screener");
+    const fundingPayload = await this.request<{ coins: FundingRow[] }>("/api/v1/funding").catch((error) => {
+      console.warn("[MarginPad] Funding bootstrap skipped", error);
+      return { coins: [] as FundingRow[] };
+    });
+    const oiPayload = await this.request<{ coins: OiRow[] }>("/api/v1/open-interest").catch((error) => {
+      console.warn("[MarginPad] Open-interest bootstrap skipped", error);
+      return { coins: [] as OiRow[] };
+    });
+
+    for (const row of fundingPayload.coins ?? []) {
+      const base = row.s.toUpperCase();
+      if (Number.isFinite(Number(row.funding))) this.funding.set(base, Number(row.funding));
+      if (Number.isFinite(Number(row.price))) this.prices.set(base, Number(row.price));
+      if (Number.isFinite(Number(row.oiUsd))) this.openInterestUsd.set(base, Number(row.oiUsd));
+      if (Number.isFinite(Number(row.chg24h))) this.change24h.set(base, Number(row.chg24h));
+    }
+    for (const row of oiPayload.coins ?? []) {
+      const base = row.s.toUpperCase();
+      if (Number.isFinite(Number(row.oiUsd))) this.openInterestUsd.set(base, Number(row.oiUsd));
+      if (row.oiChg24h != null && Number.isFinite(Number(row.oiChg24h))) this.openInterestChange.set(base, Number(row.oiChg24h));
+      if (Number.isFinite(Number(row.price))) this.prices.set(base, Number(row.price));
+      if (Number.isFinite(Number(row.chg24h))) this.change24h.set(base, Number(row.chg24h));
+    }
+
+    const screenerRows = [...(screener.rows ?? [])]
+      .filter((row) => row.s && Number(row.vol) > 0)
+      .sort((a, b) => Number(b.vol) - Number(a.vol));
+
+    for (const row of screenerRows) {
+      const base = row.s.toUpperCase();
+      this.screener.set(base, row);
+      if (Number.isFinite(Number(row.p))) this.prices.set(base, Number(row.p));
+      if (Number.isFinite(Number(row.f))) this.funding.set(base, Number(row.f));
+      if (Number.isFinite(Number(row.oi))) this.openInterestUsd.set(base, Number(row.oi));
+      if (Number.isFinite(Number(row.chg))) this.change24h.set(base, Number(row.chg));
+    }
+
+    this.bases = this.selectBases(screenerRows, oiPayload.coins ?? [], fundingPayload.coins ?? []);
+    console.info(
+      `[MarginPad] Monitoring ${this.bases.length} symbols (screener=${screenerRows.length}, oi=${oiPayload.coins?.length ?? 0}, funding=${fundingPayload.coins?.length ?? 0})`,
+    );
+
+    for (const base of this.bases) this.seedStubCandle(base);
+    this.publish();
+    console.info(`[MarginPad] Published fast live snapshot for ${this.instruments.length} symbols`);
+  }
+
+  private async enrichLatestCandles() {
+    let loaded = 0;
+    for (const base of this.bases) {
+      if (this.stopped) return;
+      try {
+        await this.loadLatestCandles(base);
+        if (!this.noKlines.has(base)) loaded += 1;
+        if (loaded > 0 && (loaded % FAST_PUBLISH_EVERY === 0 || base === this.bases.at(-1))) this.publish();
+      } catch (error) {
+        console.warn(`[MarginPad] Latest klines skipped for ${base}:`, error instanceof Error ? error.message : error);
+      }
+    }
+    try {
+      await this.ingestLiquidations();
+      this.publish();
+    } catch (error) {
+      console.warn("[MarginPad] Liquidation feed skipped during enrich:", error instanceof Error ? error.message : error);
+    }
+    console.info(`[MarginPad] Live candle enrichment complete for ${loaded}/${this.bases.length} symbols`);
+  }
+
+  private async backfillHistory() {
+    if (this.backfillRunning || this.stopped) return;
+    this.backfillRunning = true;
+    try {
+      let completed = 0;
+      for (const base of this.bases) {
+        if (this.stopped) return;
+        try {
+          // Already have ~1 latest page from bootstrapLive; pull older pages for the 14-day baseline.
+          await this.loadOlderCandles(base, KLINE_PAGES_TARGET - 1);
+          completed += 1;
+          if (completed % FAST_PUBLISH_EVERY === 0 || completed === this.bases.length) this.publish();
+        } catch (error) {
+          console.warn(`[MarginPad] History backfill skipped for ${base}:`, error instanceof Error ? error.message : error);
+        }
+      }
+      console.info(`[MarginPad] History backfill finished for ${completed}/${this.bases.length} symbols`);
+      this.publish();
+    } finally {
+      this.backfillRunning = false;
+    }
+  }
+
+  private async ingestLiquidations() {
+    const payload = await this.request<{ events?: LiqEvent[] } | LiqEvent[]>("/api/v1/feed");
+    const events = Array.isArray(payload) ? payload : (payload.events ?? []);
+    for (const event of events) {
+      const base = String(event.symbol ?? "").toUpperCase();
+      if (!base || !this.bases.includes(base)) continue;
+      const notional = Number(event.notional);
+      if (!Number.isFinite(notional) || notional <= 0) continue;
+      this.liquidation.set(base, (this.liquidation.get(base) ?? 0) + notional);
+      this.liquidationObserved.add(base);
+    }
+  }
+
+  private async refreshLatestCandles() {
+    if (!this.bases.length) return;
+    let attempts = 0;
+    let refreshed = 0;
+    while (refreshed < KLINE_REFRESH_BATCH && attempts < this.bases.length) {
+      if (this.stopped) return;
+      const base = this.bases[this.candleCursor % this.bases.length]!;
+      this.candleCursor += 1;
+      attempts += 1;
+      if (this.noKlines.has(base)) continue;
+      try {
+        const rows = await this.fetchKlines(base, "interval=5");
+        if (rows.length) {
+          this.mergeCandles(this.toSymbol(base), rows.slice(-24));
+          refreshed += 1;
+        }
+      } catch (error) {
+        console.warn(`[MarginPad] Candle refresh skipped for ${base}:`, error instanceof Error ? error.message : error);
+      }
+    }
+  }
+
+  private comparableVolumes(series: Candle[], windowSize: number) {
+    const result: number[] = [];
+    const currentEnd = series.length - 1;
+    for (let day = 1; day <= 14; day++) {
+      const end = currentEnd - day * 288;
+      const window = series.slice(end - windowSize + 1, end + 1);
+      if (window.length === windowSize) result.push(window.reduce((sum, item) => sum + item.volume, 0));
+    }
+    return result;
+  }
+
+  private completeBaseline(timeframe: "5m" | "15m" | "1h", currentVolume: number, comparableVolumes: number[]) {
+    const baseline = volumeBaseline(timeframe, currentVolume, comparableVolumes);
+    return comparableVolumes.length === 14 ? baseline : { ...baseline, normalVolume: null, multiplier: null };
+  }
+
+  private publish() {
+    const raw = this.bases.flatMap((base) => {
+      const symbol = this.toSymbol(base);
+      const series = this.candles.get(symbol) ?? [];
+      if (!series.length) return [];
+      const latest = series.at(-1)!;
+      const livePrice = this.prices.get(base);
+      const price = Number.isFinite(livePrice) && (livePrice ?? 0) > 0 ? (livePrice as number) : latest.close;
+      if (Number.isFinite(price) && price > 0) {
+        latest.close = price;
+        latest.high = Math.max(latest.high, price);
+        latest.low = Math.min(latest.low, price);
+      }
+      const at = (steps: number) => series.at(-1 - steps)?.close ?? price;
+      const pct = (then: number) => (price / then - 1) * 100;
+      const volume = latest.volume;
+      const baseline = this.completeBaseline("5m", volume, this.comparableVolumes(series, 1));
+      const oiRaw = this.openInterestUsd.get(base);
+      const oi = oiRaw != null && Number.isFinite(oiRaw) ? oiRaw : null;
+      const oiChangeRaw = this.openInterestChange.get(base);
+      const oiChange = oiChangeRaw != null && Number.isFinite(oiChangeRaw) ? oiChangeRaw : null;
+      const fundingRaw = this.funding.get(base);
+      const fundingRate = fundingRaw != null && Number.isFinite(fundingRaw) ? fundingRaw : null;
+      const liquidations = this.liquidation.get(base) ?? 0;
+      const derivatives = {
+        openInterestUsd: oi,
+        openInterestChange: oiChange,
+        fundingRate,
+        liquidationsUsd: liquidations || null,
+        liquidationStatus: this.liquidationObserved.has(base)
+          ? ("ready" as const)
+          : ("collecting" as const),
+      };
+      const price5m = series.length > 1 ? pct(at(1)) : null;
+      const score = scoreMarket(baseline.multiplier, price5m, oiChange, liquidations);
+      return [
+        {
+          symbol,
+          baseAsset: base,
+          price,
+          priceChanges: {
+            "5m": price5m,
+            "15m": series.length > 3 ? pct(at(3)) : null,
+            "1h": series.length > 12 ? pct(at(12)) : null,
+            "24h": this.change24h.has(base) ? (this.change24h.get(base) ?? null) : null,
+          },
+          volumeUsd: volume,
+          baselines: {
+            "5m": baseline,
+            "15m": this.completeBaseline("15m", series.slice(-3).reduce((sum, item) => sum + item.volume, 0), this.comparableVolumes(series, 3)),
+            "1h": this.completeBaseline("1h", series.slice(-12).reduce((sum, item) => sum + item.volume, 0), this.comparableVolumes(series, 12)),
+          },
+          derivatives,
+          score,
+          condition: classifyCondition(price5m, baseline.multiplier, derivatives),
+          explanation: explainMarket(price5m, baseline.multiplier, derivatives),
+          updatedAt: Date.now(),
+        },
+      ];
+    });
+    this.instruments = rankMarkets(raw, this.previousRanks);
+    this.previousRanks = new Map(this.instruments.map((item) => [item.symbol, item.rank]));
+    this.status = "live";
+    this.message = this.backfillRunning
+      ? "Live MarginPad data — collecting volume baselines…"
+      : "Live MarginPad multi-exchange market data";
+    this.emit();
+  }
+
+  private async refresh() {
+    try {
+      const screener = await this.request<{ rows: ScreenerRow[] }>("/api/v1/screener");
+
+      for (const row of screener.rows ?? []) {
+        const base = row.s.toUpperCase();
+        this.screener.set(base, row);
+        if (Number.isFinite(Number(row.p))) this.prices.set(base, Number(row.p));
+        if (Number.isFinite(Number(row.f))) this.funding.set(base, Number(row.f));
+        if (Number.isFinite(Number(row.chg))) this.change24h.set(base, Number(row.chg));
+        const previousOi = this.openInterestUsd.get(base);
+        const nextOi = Number(row.oi);
+        if (Number.isFinite(nextOi)) {
+          if (previousOi && previousOi > 0 && nextOi !== previousOi) this.openInterestChange.set(base, (nextOi / previousOi - 1) * 100);
+          this.openInterestUsd.set(base, nextOi);
+        }
+      }
+
+      try {
+        const oiPayload = await this.request<{ coins: OiRow[] }>("/api/v1/open-interest");
+        for (const row of oiPayload.coins ?? []) {
+          const base = row.s.toUpperCase();
+          if (Number.isFinite(Number(row.oiUsd))) this.openInterestUsd.set(base, Number(row.oiUsd));
+          if (row.oiChg24h != null && Number.isFinite(Number(row.oiChg24h))) this.openInterestChange.set(base, Number(row.oiChg24h));
+          if (Number.isFinite(Number(row.price))) this.prices.set(base, Number(row.price));
+          if (Number.isFinite(Number(row.chg24h))) this.change24h.set(base, Number(row.chg24h));
+        }
+      } catch (error) {
+        console.warn("[MarginPad] Open-interest refresh skipped", error);
+      }
+
+      await this.ingestLiquidations();
+      await this.refreshLatestCandles();
+      this.publish();
+      this.diagnostic(`[Scanner] MarginPad snapshot for ${this.instruments.length} symbols`);
+    } catch (error) {
+      this.status = this.instruments.length ? "reconnecting" : "unavailable";
+      this.message = error instanceof Error ? error.message : "Provider unavailable";
+      console.error("[MarginPad] Refresh failed; preserving last known snapshot", error);
+      this.emit();
+    }
+  }
+
+  getSnapshot(): MarketSnapshot {
+    return {
+      mode: "live",
+      status: this.status,
+      updatedAt: Date.now(),
+      instruments: this.instruments,
+      message: this.message,
+      source: "marginpad",
+      sourceLabel: providerLabels.marginpad,
+    };
+  }
+
+  async getCandles(symbol: string, timeframe: Timeframe): Promise<Candle[]> {
+    const base = symbol.replace(/USDT$/i, "").toUpperCase();
+    const rows = await this.fetchKlines(base, `interval=${INTERVAL[timeframe]}`);
+    return rows.map((row) => this.toCandle(row)).slice(-160);
+  }
+}
