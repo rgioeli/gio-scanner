@@ -129,7 +129,30 @@ function oiValueText(item: MarketInstrument) {
     : formatMoney(item.derivatives.openInterestUsd);
 }
 
-export function ScannerDashboard() {
+const SNAPSHOT_CACHE_KEY = "gio-scanner:last-snapshot";
+
+function isStubSnapshot(snapshot: MarketSnapshot) {
+  return snapshot.instruments.length > 0 && snapshot.instruments.every((item) => item.baselines["5m"].multiplier == null);
+}
+
+function readCachedSnapshot(): MarketSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as MarketSnapshot;
+    return snapshot?.instruments?.length ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSnapshot(snapshot: MarketSnapshot) {
+  try {
+    if (snapshot.instruments.length) window.localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(snapshot));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
   const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
   const [selected, setSelected] = useState<MarketInstrument | null>(null);
   const [query, setQuery] = useState("");
@@ -141,11 +164,25 @@ export function ScannerDashboard() {
   useEffect(() => {
     let active = true;
     let errors = 0;
+    const cached = readCachedSnapshot();
+    if (cached) {
+      setSnapshot(cached);
+      setEventState("connected");
+    }
     const applySnapshot = (data: MarketSnapshot) => {
       if (!active) return;
       setSnapshot((current) => {
         if (!data.instruments.length && current?.instruments.length) return current;
         if (data.status === "connecting" && current?.instruments.length) return current;
+        if (
+          current &&
+          !isStubSnapshot(current) &&
+          isStubSnapshot(data) &&
+          Date.now() - (current.updatedAt || 0) < 30 * 60_000
+        ) {
+          return current;
+        }
+        if (data.instruments.length) writeCachedSnapshot(data);
         return data;
       });
       setSelected((current) =>

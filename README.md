@@ -74,13 +74,11 @@ The browser never calls MarginPad/Binance directly and never receives provider s
 
 ### Shared live feed
 
-One collector owns the MarginPad connection for the whole Node process. Every browser tab and every user receives the same `MarketSnapshot` over SSE. The collector also writes `.data/collector-state.json` so:
+One collector owns the MarginPad connection for the whole Node process. Every browser tab and every user receives the same `MarketSnapshot` over SSE. The collector also writes a durable snapshot (`.data` or `SCANNER_DATA_DIR`) so a refresh, new tab, or process restart restores the last market state instead of resetting to “Collecting baseline”.
 
-- a refresh or new tab does **not** rebuild candle history
-- a second Next.js worker follows the leader by reading that file instead of starting a second live feed
-- a process restart restores the last snapshot and 5m history instead of resetting to “Collecting baseline”
+If the **host stops or sleeps the Node process** after idle (common on free PaaS), memory is gone. History still restores from disk **if that directory is on a persistent volume**. `/tmp` is wiped on sleep — do not use it in production.
 
-Run a single persistent Node/Docker instance. Do not scale to many serverless replicas.
+Run one always-on instance. For Docker, mount a volume at `/app/.data`.
 
 ### Volume baseline
 
@@ -109,7 +107,7 @@ Totals only include events observed from the MarginPad feed since the collector 
 | `BINANCE_WS_URL` | `wss://fstream.binance.com/stream` | Binance stream URL (optional provider) |
 | `SCANNER_SYMBOL_LIMIT` | `50` | Monitored symbols |
 | `SCANNER_UPDATE_INTERVAL_MS` | `10000` | Server aggregation cadence |
-| `SCANNER_DATA_DIR` | OS temp `gio-scanner` | Shared snapshot/history files |
+| `SCANNER_DATA_DIR` | `.data` (then temp fallback) | Durable snapshot/history files |
 | `COURSE_*_URL` | empty | Reserved course lesson links |
 
 ## Production/Docker

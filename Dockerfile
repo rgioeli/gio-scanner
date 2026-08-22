@@ -10,9 +10,11 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
-ENV SCANNER_DATA_DIR=/tmp/gio-scanner
+ENV SCANNER_DATA_DIR=/app/.data
 COPY --from=build /app/public ./public
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
+RUN mkdir -p /app/.data
+VOLUME ["/app/.data"]
 EXPOSE 3000
 CMD ["node", "server.js"]

@@ -25,18 +25,48 @@ export interface LeaderLock {
   heartbeat: number;
 }
 
-const DATA_DIR = process.env.SCANNER_DATA_DIR ?? path.join(os.tmpdir(), "gio-scanner");
-const STATE_PATH = path.join(DATA_DIR, "collector-state.json");
-const SNAPSHOT_PATH = path.join(DATA_DIR, "snapshot.json");
-const LOCK_PATH = path.join(DATA_DIR, "collector.lock");
 const LOCK_STALE_MS = 20_000;
+let resolvedDir: string | undefined;
 
-async function ensureDir() {
-  await mkdir(DATA_DIR, { recursive: true });
+async function probeDir(dir: string) {
+  await mkdir(dir, { recursive: true });
+  const probe = path.join(dir, ".writable");
+  await writeFile(probe, "ok", "utf8");
+  return dir;
+}
+
+async function getDataDir() {
+  if (resolvedDir) return resolvedDir;
+  const candidates = [
+    process.env.SCANNER_DATA_DIR,
+    path.join(process.cwd(), ".data"),
+    path.join(os.tmpdir(), "gio-scanner"),
+  ].filter((value): value is string => Boolean(value));
+  let lastError: unknown;
+  for (const dir of candidates) {
+    try {
+      resolvedDir = await probeDir(dir);
+      console.info(`[Store] Using durable data directory ${resolvedDir}`);
+      return resolvedDir;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("No writable scanner data directory");
+}
+
+async function statePath() {
+  return path.join(await getDataDir(), "collector-state.json");
+}
+async function snapshotPath() {
+  return path.join(await getDataDir(), "snapshot.json");
+}
+async function lockPath() {
+  return path.join(await getDataDir(), "collector.lock");
 }
 
 async function atomicWrite(filePath: string, contents: string) {
-  await ensureDir();
+  await getDataDir();
   const tmp = `${filePath}.${process.pid}.tmp`;
   await writeFile(tmp, contents, "utf8");
   try {
@@ -49,13 +79,13 @@ async function atomicWrite(filePath: string, contents: string) {
 
 export async function saveCollectorState(state: PersistedCollectorState) {
   const payload = JSON.stringify(state);
-  await atomicWrite(STATE_PATH, payload);
-  await atomicWrite(SNAPSHOT_PATH, JSON.stringify(state.snapshot));
+  await atomicWrite(await statePath(), payload);
+  await atomicWrite(await snapshotPath(), JSON.stringify(state.snapshot));
 }
 
 export async function loadCollectorState(): Promise<PersistedCollectorState | null> {
   try {
-    const raw = await readFile(STATE_PATH, "utf8");
+    const raw = await readFile(await statePath(), "utf8");
     const parsed = JSON.parse(raw) as PersistedCollectorState;
     if (parsed?.version !== 1 || !parsed.snapshot?.instruments?.length) return null;
     return parsed;
@@ -66,17 +96,13 @@ export async function loadCollectorState(): Promise<PersistedCollectorState | nu
 
 export async function loadSharedSnapshot(): Promise<MarketSnapshot | null> {
   try {
-    const raw = await readFile(SNAPSHOT_PATH, "utf8");
+    const raw = await readFile(await snapshotPath(), "utf8");
     const snapshot = JSON.parse(raw) as MarketSnapshot;
     if (!snapshot?.instruments?.length) return null;
     return snapshot;
   } catch {
-    try {
-      const state = await loadCollectorState();
-      return state?.snapshot ?? null;
-    } catch {
-      return null;
-    }
+    const state = await loadCollectorState();
+    return state?.snapshot ?? null;
   }
 }
 
@@ -92,18 +118,19 @@ function pidAlive(pid: number) {
 
 async function readLock(): Promise<LeaderLock | null> {
   try {
-    return JSON.parse(await readFile(LOCK_PATH, "utf8")) as LeaderLock;
+    return JSON.parse(await readFile(await lockPath(), "utf8")) as LeaderLock;
   } catch {
     return null;
   }
 }
 
 export async function acquireLeaderLock(): Promise<boolean> {
-  await ensureDir();
+  await getDataDir();
   const now = Date.now();
+  const file = await lockPath();
   const existing = await readLock();
   if (existing?.pid === process.pid) {
-    await atomicWrite(LOCK_PATH, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock));
+    await atomicWrite(file, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock));
     return true;
   }
   if (existing && pidAlive(existing.pid) && now - existing.heartbeat < LOCK_STALE_MS) {
@@ -111,13 +138,13 @@ export async function acquireLeaderLock(): Promise<boolean> {
   }
   if (existing) {
     try {
-      await rm(LOCK_PATH, { force: true });
+      await rm(file, { force: true });
     } catch {
       /* ignore */
     }
   }
   try {
-    await writeFile(LOCK_PATH, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock), {
+    await writeFile(file, JSON.stringify({ pid: process.pid, heartbeat: now } satisfies LeaderLock), {
       encoding: "utf8",
       flag: "wx",
     });
@@ -133,12 +160,10 @@ export async function heartbeatLeaderLock() {
   if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && Date.now() - existing.heartbeat < LOCK_STALE_MS) {
     return;
   }
-  await atomicWrite(LOCK_PATH, JSON.stringify({ pid: process.pid, heartbeat: Date.now() } satisfies LeaderLock));
+  await atomicWrite(await lockPath(), JSON.stringify({ pid: process.pid, heartbeat: Date.now() } satisfies LeaderLock));
 }
 
 export async function releaseLeaderLock() {
   const existing = await readLock();
-  if (existing?.pid === process.pid) await rm(LOCK_PATH, { force: true });
+  if (existing?.pid === process.pid) await rm(await lockPath(), { force: true });
 }
-
-export const sharedStorePaths = { DATA_DIR, STATE_PATH, SNAPSHOT_PATH, LOCK_PATH };
