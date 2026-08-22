@@ -72,6 +72,16 @@ Next.js UI
 
 The browser never calls MarginPad/Binance directly and never receives provider secrets.
 
+### Shared live feed
+
+One collector owns the MarginPad connection for the whole Node process. Every browser tab and every user receives the same `MarketSnapshot` over SSE. The collector also writes `.data/collector-state.json` so:
+
+- a refresh or new tab does **not** rebuild candle history
+- a second Next.js worker follows the leader by reading that file instead of starting a second live feed
+- a process restart restores the last snapshot and 5m history instead of resetting to “Collecting baseline”
+
+Run a single persistent Node/Docker instance. Do not scale to many serverless replicas.
+
 ### Volume baseline
 
 The collector bootstraps ~14 days of 5-minute candles per monitored symbol (paginated MarginPad klines), then compares the current 5m/15m/1h windows with the same clock window on each prior day. The UI shows `Collecting baseline` until all 14 comparable periods exist. History is never fabricated.
@@ -99,6 +109,7 @@ Totals only include events observed from the MarginPad feed since the collector 
 | `BINANCE_WS_URL` | `wss://fstream.binance.com/stream` | Binance stream URL (optional provider) |
 | `SCANNER_SYMBOL_LIMIT` | `50` | Monitored symbols |
 | `SCANNER_UPDATE_INTERVAL_MS` | `10000` | Server aggregation cadence |
+| `SCANNER_DATA_DIR` | `.data` | Shared snapshot/history files |
 | `COURSE_*_URL` | empty | Reserved course lesson links |
 
 ## Production/Docker
@@ -108,7 +119,7 @@ docker build -t volume-scanner .
 docker run --rm -p 3000:3000 --env-file .env.local volume-scanner
 ```
 
-Run a single persistent Node/Docker instance for v1. The collector keeps in-memory state, so horizontal scaling is deliberately deferred.
+Run a single persistent Node/Docker instance. The collector process holds the live feed; disk under `.data` is the shared backup so tabs and users stay in sync.
 
 ## Quality checks
 

@@ -2,50 +2,102 @@ import { runtimeConfig } from "@/lib/config";
 import { BinanceProvider } from "@/lib/data/providers/binance-provider";
 import { DemoProvider } from "@/lib/data/demo-provider";
 import { MarginPadProvider } from "@/lib/data/providers/marginpad-provider";
-import type { MarketProvider } from "@/lib/types";
+import { SharedSnapshotProvider } from "@/lib/data/shared-snapshot-provider";
+import { acquireLeaderLock, heartbeatLeaderLock, loadSharedSnapshot } from "@/lib/data/shared-store";
+import type { Candle, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
-/** Bump when provider startup behavior changes so Next.js HMR does not keep a stuck singleton. */
-const COLLECTOR_GENERATION = 4;
+const RUNTIME_KEY = "__gioScannerRuntime";
 
-declare global {
-  var scannerCollector: MarketProvider | undefined;
-  var scannerStarted: Promise<MarketProvider> | undefined;
-  var scannerGeneration: number | undefined;
+type ScannerRuntime = {
+  provider: MarketProvider;
+  started: Promise<MarketProvider>;
+  heartbeat?: ReturnType<typeof setInterval>;
+};
+
+function runtimeSlot() {
+  return globalThis as typeof globalThis & { [RUNTIME_KEY]?: ScannerRuntime };
 }
 
-function createProvider(): MarketProvider {
-  if (runtimeConfig.mode === "demo" || runtimeConfig.dataProvider === "demo") return new DemoProvider();
+function createLiveProvider(): MarketProvider {
   if (runtimeConfig.dataProvider === "binance") return new BinanceProvider();
   return new MarginPadProvider();
 }
 
-export async function getCollector() {
-  if (global.scannerGeneration !== COLLECTOR_GENERATION) {
-    try {
-      global.scannerCollector?.stop?.();
-    } catch {
-      /* ignore stale shutdown errors */
-    }
-    global.scannerCollector = undefined;
-    global.scannerStarted = undefined;
-    global.scannerGeneration = COLLECTOR_GENERATION;
+class WarmSnapshotProvider implements MarketProvider {
+  constructor(private snapshot: MarketSnapshot) {}
+  async start() {}
+  stop() {}
+  subscribe(listener: () => void) {
+    listener();
+    return () => {};
+  }
+  getSnapshot() {
+    return this.snapshot;
+  }
+  async getCandles(_symbol: string, _timeframe: Timeframe): Promise<Candle[]> {
+    return [];
+  }
+}
+
+const emptySnapshot = (): MarketSnapshot => ({
+  mode: runtimeConfig.mode,
+  status: "connecting",
+  updatedAt: Date.now(),
+  instruments: [],
+  message: "Connecting to the shared market feed…",
+});
+
+async function bootProvider(): Promise<MarketProvider> {
+  if (runtimeConfig.mode === "demo" || runtimeConfig.dataProvider === "demo") {
+    const provider = new DemoProvider();
+    await provider.start();
+    return provider;
   }
 
-  if (global.scannerCollector) return global.scannerCollector;
-  if (!global.scannerStarted) {
-    global.scannerStarted = (async () => {
-      const provider = createProvider();
-      global.scannerCollector = provider;
-      console.info(`[Collector] Starting provider=${runtimeConfig.dataProvider} mode=${runtimeConfig.mode}`);
-      await provider.start();
-      return provider;
-    })();
-  }
-  return global.scannerStarted;
+  const isLeader = await acquireLeaderLock();
+  const provider = isLeader ? createLiveProvider() : new SharedSnapshotProvider();
+  console.info(
+    `[Collector] Starting ${isLeader ? "leader" : "replica"} provider=${runtimeConfig.dataProvider} pid=${process.pid}`,
+  );
+  await provider.start();
+  if (isLeader) await heartbeatLeaderLock();
+  return provider;
+}
+
+export async function getCollector() {
+  const slot = runtimeSlot();
+  if (slot[RUNTIME_KEY]?.started) return slot[RUNTIME_KEY]!.started;
+
+  const started = bootProvider().then((provider) => {
+    const active = slot[RUNTIME_KEY];
+    if (active?.heartbeat) clearInterval(active.heartbeat);
+    slot[RUNTIME_KEY] = {
+      provider,
+      started: Promise.resolve(provider),
+      heartbeat: setInterval(() => {
+        if (!(provider instanceof SharedSnapshotProvider)) void heartbeatLeaderLock();
+      }, 5_000),
+    };
+    return provider;
+  });
+
+  slot[RUNTIME_KEY] = {
+    provider: new WarmSnapshotProvider(emptySnapshot()),
+    started,
+  };
+
+  void loadSharedSnapshot().then((cached) => {
+    const active = slot[RUNTIME_KEY];
+    if (cached?.instruments.length && active?.provider instanceof WarmSnapshotProvider) {
+      active.provider = new WarmSnapshotProvider(cached);
+    }
+  });
+
+  return started;
 }
 
 export function subscribeToCollector(listener: () => void) {
-  const collector = global.scannerCollector;
+  const collector = runtimeSlot()[RUNTIME_KEY]?.provider;
   if (collector?.subscribe) return collector.subscribe(listener);
   return () => {};
 }

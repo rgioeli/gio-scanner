@@ -140,24 +140,34 @@ export function ScannerDashboard() {
   >("connecting");
   useEffect(() => {
     let active = true;
+    let errors = 0;
+    const applySnapshot = (data: MarketSnapshot) => {
+      if (!active) return;
+      setSnapshot((current) => {
+        if (!data.instruments.length && current?.instruments.length) return current;
+        if (data.status === "connecting" && current?.instruments.length) return current;
+        return data;
+      });
+      setSelected((current) =>
+        current ? (data.instruments.find((item) => item.symbol === current.symbol) ?? current) : null,
+      );
+    };
     fetch("/api/market")
       .then((response) => response.json())
-      .then((data) => active && setSnapshot(data))
-      .catch(() => active && setEventState("failed"));
+      .then((data) => applySnapshot(data as MarketSnapshot))
+      .catch(() => {
+        if (active) setEventState((state) => (state === "connected" ? state : "failed"));
+      });
     const source = new EventSource("/api/market/stream");
     source.addEventListener("snapshot", (event) => {
-      if (!active) return;
-      const data = JSON.parse(event.data) as MarketSnapshot;
-      setSnapshot(data);
-      setSelected((current) =>
-        current
-          ? (data.instruments.find((item) => item.symbol === current.symbol) ??
-            null)
-          : null,
-      );
+      errors = 0;
+      applySnapshot(JSON.parse(event.data) as MarketSnapshot);
       setEventState("connected");
     });
-    source.onerror = () => setEventState("failed");
+    source.onerror = () => {
+      errors += 1;
+      if (errors >= 5 && active) setEventState("failed");
+    };
     return () => {
       active = false;
       source.close();

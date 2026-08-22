@@ -1,4 +1,5 @@
 import { providerLabels, runtimeConfig } from "@/lib/config";
+import { loadCollectorState, saveCollectorState, type PersistedCollectorState } from "@/lib/data/shared-store";
 import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
 import type { Candle, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
@@ -60,6 +61,8 @@ export class MarginPadProvider implements MarketProvider {
   private candleCursor = 0;
   private backfillRunning = false;
   private noKlines = new Set<string>();
+  private lastPersistAt = 0;
+  private publishedAt = 0;
 
   subscribe(listener: () => void) {
     this.listeners.add(listener);
@@ -122,7 +125,14 @@ export class MarginPadProvider implements MarketProvider {
   async start() {
     this.stopped = false;
     try {
-      // Only block on the fast live snapshot. Candle enrichment + 14-day baseline run in background.
+      const restored = await this.hydrate();
+      if (restored) {
+        this.status = "live";
+        this.message = "Live MarginPad multi-exchange market data";
+        this.emit();
+        void this.persist(true);
+        console.info(`[MarginPad] Restored ${this.instruments.length} symbols from shared store`);
+      }
       await this.bootstrapUniverse();
       this.interval = setInterval(() => void this.refresh(), runtimeConfig.updateIntervalMs);
       void (async () => {
@@ -278,7 +288,9 @@ export class MarginPadProvider implements MarketProvider {
       if (Number.isFinite(Number(row.chg))) this.change24h.set(base, Number(row.chg));
     }
 
-    this.bases = this.selectBases(screenerRows, oiPayload.coins ?? [], fundingPayload.coins ?? []);
+    if (!this.bases.length) {
+      this.bases = this.selectBases(screenerRows, oiPayload.coins ?? [], fundingPayload.coins ?? []);
+    }
     console.info(
       `[MarginPad] Monitoring ${this.bases.length} symbols (screener=${screenerRows.length}, oi=${oiPayload.coins?.length ?? 0}, funding=${fundingPayload.coins?.length ?? 0})`,
     );
@@ -316,8 +328,12 @@ export class MarginPadProvider implements MarketProvider {
       let completed = 0;
       for (const base of this.bases) {
         if (this.stopped) return;
+        const existing = this.candles.get(this.toSymbol(base))?.length ?? 0;
+        if (existing >= 2_000) {
+          completed += 1;
+          continue;
+        }
         try {
-          // Already have ~1 latest page from bootstrapLive; pull older pages for the 14-day baseline.
           await this.loadOlderCandles(base, KLINE_PAGES_TARGET - 1);
           completed += 1;
           if (completed % FAST_PUBLISH_EVERY === 0 || completed === this.bases.length) this.publish();
@@ -327,6 +343,7 @@ export class MarginPadProvider implements MarketProvider {
       }
       console.info(`[MarginPad] History backfill finished for ${completed}/${this.bases.length} symbols`);
       this.publish();
+      void this.persist(true);
     } finally {
       this.backfillRunning = false;
     }
@@ -446,10 +463,63 @@ export class MarginPadProvider implements MarketProvider {
     this.instruments = rankMarkets(raw, this.previousRanks);
     this.previousRanks = new Map(this.instruments.map((item) => [item.symbol, item.rank]));
     this.status = "live";
+    this.publishedAt = Date.now();
     this.message = this.backfillRunning
       ? "Live MarginPad data — collecting volume baselines…"
       : "Live MarginPad multi-exchange market data";
     this.emit();
+    void this.persist();
+  }
+
+  private async hydrate() {
+    const state = await loadCollectorState();
+    if (!state?.bases.length || !state.snapshot.instruments.length) return false;
+    this.bases = state.bases;
+    this.previousRanks = new Map(state.previousRanks);
+    this.candles = new Map(state.candles);
+    this.prices = new Map(state.prices);
+    this.funding = new Map(state.funding);
+    this.openInterestUsd = new Map(state.openInterestUsd);
+    this.openInterestChange = new Map(state.openInterestChange);
+    this.change24h = new Map(state.change24h);
+    this.liquidation = new Map(state.liquidation);
+    this.liquidationObserved = new Set(state.liquidationObserved);
+    this.noKlines = new Set(state.noKlines);
+    this.instruments = state.snapshot.instruments;
+    this.status = state.snapshot.status === "unavailable" ? "live" : state.snapshot.status;
+    this.message = state.snapshot.message ?? this.message;
+    this.publishedAt = state.snapshot.updatedAt;
+    return true;
+  }
+
+  private exportState(): PersistedCollectorState {
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      bases: this.bases,
+      previousRanks: [...this.previousRanks.entries()],
+      candles: [...this.candles.entries()],
+      prices: [...this.prices.entries()],
+      funding: [...this.funding.entries()],
+      openInterestUsd: [...this.openInterestUsd.entries()],
+      openInterestChange: [...this.openInterestChange.entries()],
+      change24h: [...this.change24h.entries()],
+      liquidation: [...this.liquidation.entries()],
+      liquidationObserved: [...this.liquidationObserved],
+      noKlines: [...this.noKlines],
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  private async persist(force = false) {
+    if (!this.instruments.length) return;
+    if (!force && Date.now() - this.lastPersistAt < 1_000) return;
+    this.lastPersistAt = Date.now();
+    try {
+      await saveCollectorState(this.exportState());
+    } catch (error) {
+      console.warn("[MarginPad] Failed to persist shared state", error);
+    }
   }
 
   private async refresh() {
@@ -499,7 +569,7 @@ export class MarginPadProvider implements MarketProvider {
     return {
       mode: "live",
       status: this.status,
-      updatedAt: Date.now(),
+      updatedAt: this.publishedAt || Date.now(),
       instruments: this.instruments,
       message: this.message,
       source: "marginpad",
