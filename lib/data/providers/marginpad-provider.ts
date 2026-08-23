@@ -348,7 +348,7 @@ export class MarginPadProvider implements MarketProvider {
       for (const base of this.bases) {
         if (this.stopped) return;
         const existing = this.candles.get(this.toSymbol(base))?.length ?? 0;
-        if (existing >= 2_000) {
+        if (existing >= HISTORY_TARGET) {
           completed += 1;
           continue;
         }
@@ -416,7 +416,8 @@ export class MarginPadProvider implements MarketProvider {
 
   private completeBaseline(timeframe: "5m" | "15m" | "1h", currentVolume: number, comparableVolumes: number[]) {
     const baseline = volumeBaseline(timeframe, currentVolume, comparableVolumes);
-    return comparableVolumes.length === 14 ? baseline : { ...baseline, normalVolume: null, multiplier: null };
+    // Same clock-time windows across days. 7 days is enough to publish; 14 is ideal.
+    return comparableVolumes.length >= 7 ? baseline : { ...baseline, normalVolume: null, multiplier: null };
   }
 
   private publish() {
@@ -532,14 +533,6 @@ export class MarginPadProvider implements MarketProvider {
 
   private async persist(force = false) {
     if (!this.instruments.length) return;
-    try {
-      const existing = await loadCollectorState();
-      const incomingReady = this.instruments.filter((item) => item.baselines["5m"].multiplier != null).length;
-      const existingReady = existing?.snapshot.instruments.filter((item) => item.baselines["5m"].multiplier != null).length ?? 0;
-      if (existing && existingReady > incomingReady + 8 && Date.now() - existing.savedAt < 15 * 60_000) return;
-    } catch {
-      /* write anyway */
-    }
     if (!force && Date.now() - this.lastPersistAt < 1_000) return;
     this.lastPersistAt = Date.now();
     try {

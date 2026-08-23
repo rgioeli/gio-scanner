@@ -218,7 +218,7 @@ export class BinanceProvider implements MarketProvider {
 
   private completeBaseline(timeframe: "5m" | "15m" | "1h", currentVolume: number, comparableVolumes: number[]) {
     const baseline = volumeBaseline(timeframe, currentVolume, comparableVolumes);
-    return comparableVolumes.length === 14 ? baseline : { ...baseline, normalVolume: null, multiplier: null };
+    return comparableVolumes.length >= 7 ? baseline : { ...baseline, normalVolume: null, multiplier: null };
   }
 
   private schedulePublish() {

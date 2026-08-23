@@ -124,12 +124,6 @@ export async function loadCollectorState(): Promise<PersistedCollectorState | nu
     const raw = await readFile(await statePath(), "utf8");
     const parsed = JSON.parse(raw) as PersistedCollectorState;
     if (parsed?.version !== 1 || !parsed.snapshot?.instruments.length) return null;
-    if (Date.now() - parsed.savedAt > 6 * 60 * 60_000) return null;
-    const wild = parsed.snapshot.instruments.some((item) => {
-      const mult = item.baselines["5m"].multiplier;
-      return (mult != null && (mult > 20 || !Number.isFinite(mult))) || item.score.total > 100;
-    });
-    if (wild) return null;
     return parsed;
   } catch {
     return null;

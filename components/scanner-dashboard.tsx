@@ -545,9 +545,9 @@ function MarketRow({
         <b>
           {baseline.multiplier
             ? `${formatNumber(baseline.multiplier, 1)}×`
-            : "Collecting baseline"}
+            : `Collecting ${baseline.sampleCount}/7 days`}
         </b>
-        <small>{baseline.multiplier ? "vs. normal" : "14-day baseline"}</small>
+        <small>{baseline.multiplier ? "vs. same time, prior days" : "needs 7 daily samples"}</small>
       </td>
       <td>{oiChangeNode(item)}</td>
       <td>{fundingText(item)}</td>
@@ -591,7 +591,7 @@ function MarketCard({
           <small>Vs. normal</small>
           {item.baselines["5m"].multiplier
             ? `${formatNumber(item.baselines["5m"].multiplier, 1)}×`
-            : "Collecting baseline"}
+            : `Collecting ${item.baselines["5m"].sampleCount}/7`}
         </span>
         <span>
           <small>OI change</small>
@@ -623,7 +623,7 @@ function DetailPanel({
   }, [item.symbol, timeframe]);
   const bullets = [
     `Price is ${formatPercent(item.priceChanges["5m"])} over the last 5 minutes`,
-    `Volume is ${item.baselines["5m"].multiplier ? `${formatNumber(item.baselines["5m"].multiplier, 1)}× normal` : "collecting a baseline"}`,
+    `Volume is ${item.baselines["5m"].multiplier ? `${formatNumber(item.baselines["5m"].multiplier, 1)}× the same 5m window over the last ${item.baselines["5m"].sampleCount} days` : `still collecting a baseline (${item.baselines["5m"].sampleCount}/7 daily samples)`}`,
     `Open interest is ${item.derivatives.openInterestChange === null ? UNAVAILABLE.toLowerCase() : formatPercent(item.derivatives.openInterestChange)}`,
     item.derivatives.liquidationsUsd !== null
       ? `${formatMoney(item.derivatives.liquidationsUsd)} in liquidations occurred`
@@ -705,19 +705,19 @@ function DetailPanel({
             title="Normal volume"
             value={
               item.baselines["5m"].normalVolume === null
-                ? "Collecting baseline"
+                ? `Collecting ${item.baselines["5m"].sampleCount}/7 days`
                 : formatMoney(item.baselines["5m"].normalVolume)
             }
-            note="Recent comparable 5-minute activity."
+            note="Typical volume at this same 5-minute clock time over prior days."
           />
           <Metric
             title="Volume multiplier"
             value={
               item.baselines["5m"].multiplier
                 ? `${formatNumber(item.baselines["5m"].multiplier, 1)}×`
-                : "Collecting baseline"
+                : `Collecting ${item.baselines["5m"].sampleCount}/7 days`
             }
-            note="How unusual activity is compared with normal."
+            note="How unusual this 5-minute window is versus the same time on prior days."
           />
           <Metric
             title="Open interest"
