@@ -47,8 +47,7 @@ export class SharedSnapshotProvider implements MarketProvider {
   }
 
   async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
-    const { MarginPadProvider } = await import("@/lib/data/providers/marginpad-provider");
-    const live = new MarginPadProvider();
-    return live.getCandles(symbol, timeframe, query);
+    const { fetchMarginPadChartCandles } = await import("@/lib/data/providers/marginpad-provider");
+    return fetchMarginPadChartCandles(symbol, timeframe, query);
   }
 }

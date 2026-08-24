@@ -8,10 +8,36 @@ import dynamic from "next/dynamic";
 import type { AnalyzeResult } from "@/lib/analysis/bias-engine";
 import { formationLabel, patternName } from "@/lib/patterns/copy";
 import { planDisplay, type DisplayMode } from "@/lib/patterns/display";
-import { findPatterns } from "@/lib/patterns/engine";
+import { findPatterns, isPpaiFormation } from "@/lib/patterns/engine";
 import type { DetectedPattern } from "@/lib/patterns/types";
-import { ALL_TIMEFRAMES, ANALYSIS_LOOKBACK, MAX_CANDLE_HISTORY, VIEWPORT_BUFFER } from "@/lib/timeframes";
+import { ALL_TIMEFRAMES, ANALYSIS_LOOKBACK, MAX_CANDLE_HISTORY, TIMEFRAME_MS, VIEWPORT_BUFFER } from "@/lib/timeframes";
 import type { Candle, MarketInstrument, MarketSnapshot, Timeframe } from "@/lib/types";
+
+function applyLivePrice(rows: Candle[], price: number, timeframe: Timeframe): Candle[] {
+  if (!rows.length || !Number.isFinite(price) || price <= 0) return rows;
+  const bucket = TIMEFRAME_MS[timeframe];
+  const nowBucket = Math.floor(Date.now() / bucket) * bucket;
+  const next = rows.slice();
+  const last = next[next.length - 1]!;
+  if (last.time >= nowBucket) {
+    next[next.length - 1] = {
+      ...last,
+      high: Math.max(last.high, price),
+      low: Math.min(last.low, price),
+      close: price,
+    };
+    return next;
+  }
+  next.push({
+    time: nowBucket,
+    open: last.close,
+    high: Math.max(last.close, price),
+    low: Math.min(last.close, price),
+    close: price,
+    volume: 0,
+  });
+  return next;
+}
 
 const PatternChart = dynamic(() => import("@/components/pattern-chart").then((m) => m.PatternChart), { ssr: false });
 
@@ -19,7 +45,11 @@ const UNAVAILABLE = "Unavailable";
 
 function money(value: number | null) {
   if (value == null || !Number.isFinite(value)) return UNAVAILABLE;
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: value < 1 ? 4 : 2 }).format(value);
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: value < 1 ? 4 : 2,
+  }).format(value);
 }
 
 export function CoinWorkspace({
@@ -46,52 +76,119 @@ export function CoinWorkspace({
   const [mtf, setMtf] = useState<{ timeframe: Timeframe; label: string }[]>([]);
   const previous = useRef<DetectedPattern[]>([]);
   const previousPrimary = useRef<string | null>(null);
+  const lastRange = useRef<{ from: number; to: number } | null>(null);
+  const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
+  const instrumentRef = useRef<MarketInstrument | null>(null);
+  instrumentRef.current = instrument;
+  const candleTf = useRef<Timeframe>(timeframe);
+  const seriesEpoch = useRef(0);
 
-  const loadCandles = useCallback(async (tf: Timeframe, before?: number, append = false) => {
-    const limit = append ? 400 : ANALYSIS_LOOKBACK[tf];
-    const qs = new URLSearchParams({ timeframe: tf, limit: String(limit) });
-    if (before) qs.set("before", String(before));
-    const rows = (await fetch(`/api/market/${symbol}/candles?${qs}`).then((r) => r.json())) as Candle[];
-    setCandles((current) => {
-      const merged = new Map<number, Candle>();
-      for (const c of append ? current : []) merged.set(c.time, c);
-      for (const c of rows) merged.set(c.time, c);
-      const next = [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
-      return next;
-    });
-  }, [symbol]);
+  const switchTimeframe = (tf: Timeframe) => {
+    if (tf === timeframe) return;
+    seriesEpoch.current += 1;
+    candleTf.current = tf;
+    previous.current = [];
+    previousPrimary.current = null;
+    lastRange.current = null;
+    setTimeframe(tf);
+    setCandles([]);
+    setViewRange(null);
+    setPatterns([]);
+    setPrimary(null);
+    setSelected(null);
+    setHighlight(false);
+    setAnalysis(null);
+  };
+
+  const loadCandles = useCallback(
+    async (tf: Timeframe, before?: number, append = false) => {
+      const epoch = seriesEpoch.current;
+      const limit = append ? 1_000 : MAX_CANDLE_HISTORY;
+      const qs = new URLSearchParams({ timeframe: tf, limit: String(limit) });
+      if (before) qs.set("before", String(before));
+      const rows = (await fetch(`/api/market/${symbol}/candles?${qs}`).then((r) => r.json())) as Candle[];
+      if (epoch !== seriesEpoch.current || candleTf.current !== tf || !Array.isArray(rows) || !rows.length) return;
+      setCandles((current) => {
+        const merged = new Map<number, Candle>();
+        if (append) {
+          for (const c of current) merged.set(c.time, c);
+        }
+        for (const c of rows) merged.set(c.time, c);
+        const next = [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
+        const live = instrumentRef.current?.price;
+        return live ? applyLivePrice(next, live, tf) : next;
+      });
+    },
+    [symbol],
+  );
 
   useEffect(() => {
     let active = true;
-    fetch("/api/market")
-      .then((r) => r.json())
-      .then((snap: MarketSnapshot) => {
-        if (!active) return;
-        setInstrument(snap.instruments.find((item) => item.symbol === symbol) ?? null);
-      })
-      .catch(() => undefined);
+    const apply = (snap: MarketSnapshot) => {
+      if (!active) return;
+      const row = snap.instruments.find((item) => item.symbol === symbol) ?? null;
+      setInstrument(row);
+      if (row?.price && candleTf.current === timeframe) {
+        setCandles((current) => (current.length ? applyLivePrice(current, row.price, timeframe) : current));
+      }
+    };
+    const pull = () => {
+      fetch("/api/market")
+        .then((r) => r.json())
+        .then((snap: MarketSnapshot) => apply(snap))
+        .catch(() => undefined);
+    };
+    pull();
+    const poll = window.setInterval(pull, 2_000);
+    const source = new EventSource("/api/market/stream");
+    source.addEventListener("snapshot", (event) => {
+      try {
+        apply(JSON.parse((event as MessageEvent).data) as MarketSnapshot);
+      } catch {
+        /* ignore malformed frames */
+      }
+    });
     return () => {
       active = false;
+      window.clearInterval(poll);
+      source.close();
     };
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    seriesEpoch.current += 1;
+    previous.current = [];
+    previousPrimary.current = null;
+    lastRange.current = null;
+    setCandles([]);
+    setViewRange(null);
+    setPatterns([]);
+    setPrimary(null);
+    setSelected(null);
+    setHighlight(false);
+    setAnalysis(null);
   }, [symbol]);
 
-  // Live candle polling; state updates after fetch, not during render.
   useEffect(() => {
     let cancelled = false;
-    const pull = async () => {
-      const limit = ANALYSIS_LOOKBACK[timeframe];
+    const epoch = seriesEpoch.current;
+    candleTf.current = timeframe;
+    const pull = async (limit: number) => {
       const qs = new URLSearchParams({ timeframe, limit: String(limit) });
       const rows = (await fetch(`/api/market/${symbol}/candles?${qs}`).then((r) => r.json())) as Candle[];
-      if (cancelled) return;
+      if (cancelled || epoch !== seriesEpoch.current || candleTf.current !== timeframe) return;
+      if (!Array.isArray(rows) || !rows.length) return;
       setCandles((current) => {
         const merged = new Map<number, Candle>();
         for (const c of rows) merged.set(c.time, c);
-        for (const c of current) if (!merged.has(c.time) && c.time < (rows[0]?.time ?? 0)) merged.set(c.time, c);
-        return [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
+        for (const c of current) if (!merged.has(c.time)) merged.set(c.time, c);
+        const next = [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
+        const live = instrumentRef.current?.price;
+        return live ? applyLivePrice(next, live, timeframe) : next;
       });
     };
-    void pull();
-    const timer = setInterval(() => void pull(), 10_000);
+    void pull(MAX_CANDLE_HISTORY);
+    const timer = setInterval(() => void pull(120), 4_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -104,6 +201,7 @@ export function CoinWorkspace({
       const rows: { timeframe: Timeframe; label: string }[] = [];
       for (const tf of ["4h", "1h", "15m", "5m"] as Timeframe[]) {
         const data = (await fetch(`/api/market/${symbol}/candles?timeframe=${tf}&limit=${ANALYSIS_LOOKBACK[tf]}`).then((r) => r.json())) as Candle[];
+        if (!Array.isArray(data)) continue;
         const result = findPatterns({ symbol, timeframe: tf, candles: data });
         rows.push({
           timeframe: tf,
@@ -115,40 +213,64 @@ export function CoinWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [symbol, candles.length]);
+  }, [symbol]);
 
-  const runDetect = useCallback((window: Candle[], from: number, to: number) => {
-    if (window.length < 8) return;
-    const lookback = candles.filter((c) => c.time < from).slice(-VIEWPORT_BUFFER);
-    const result = findPatterns({
-      symbol,
-      timeframe,
-      candles: [...lookback, ...window],
-      previous: previous.current,
-      previousPrimaryId: previousPrimary.current,
-      debugLifecycle: process.env.NODE_ENV === "development",
-    });
-    const inView = result.patterns.filter((p) => p.endTime >= from && p.startTime <= to);
-    previous.current = [...result.deadCandidates, ...result.validatedPatterns, ...result.activeCandidates];
-    previousPrimary.current = inView.find((p) => p.id === result.primary?.id)?.id ?? inView[0]?.id ?? null;
-    setPatterns(inView);
-    setPrimary(inView.find((p) => p.id === previousPrimary.current) ?? inView[0] ?? null);
-  }, [candles, symbol, timeframe]);
-
-  useEffect(() => {
-    previous.current = [];
-    previousPrimary.current = null;
-    setPatterns([]);
-    setPrimary(null);
-    setSelected(null);
-  }, [symbol, timeframe]);
+  const runDetect = useCallback(
+    (window: Candle[], from: number, to: number) => {
+      if (window.length < 8) {
+        setPatterns([]);
+        setPrimary(null);
+        return;
+      }
+      const lookback = candles.filter((c) => c.time < from).slice(-Math.max(VIEWPORT_BUFFER, 140));
+      const result = findPatterns({
+        symbol,
+        timeframe,
+        candles: [...lookback, ...window],
+        previous: previous.current,
+        previousPrimaryId: previousPrimary.current,
+        debugLifecycle: process.env.NODE_ENV === "development",
+        viewFrom: from,
+        viewTo: to,
+        lastPrice: window.at(-1)?.close ?? candles.at(-1)?.close,
+      });
+      const viewSpan = Math.max(to - from, 1);
+      const inView = result.patterns.filter((p) => {
+        if (p.timeframe !== timeframe) return false;
+        if (p.id === result.primary?.id) {
+          const overlap = Math.min(p.endTime, to) - Math.max(p.startTime, from);
+          return overlap > viewSpan * 0.06;
+        }
+        const overlap = Math.min(p.endTime, to) - Math.max(p.startTime, from);
+        const body = Math.max(p.endTime - p.startTime, 1);
+        return overlap > 0 && overlap / body >= 0.3 && p.endTime >= from + viewSpan * 0.25;
+      });
+      previous.current = [...result.deadCandidates, ...result.validatedPatterns, ...result.activeCandidates];
+      const nextPrimary = inView.find((p) => p.id === result.primary?.id) ?? inView[0] ?? null;
+      previousPrimary.current = nextPrimary?.id ?? null;
+      setPatterns(inView);
+      setPrimary(nextPrimary);
+    },
+    [candles, symbol, timeframe],
+  );
 
   const onVisibleRange = useCallback(
     (from: number, to: number) => {
-      const window = candles.filter((c) => c.time >= from && c.time <= to);
-      runDetect(window, from, to);
+      if (!candles.length) return;
+      const prev = lastRange.current;
+      const span = Math.max(to - from, 1);
+      if (prev && Math.abs(prev.from - from) / span < 0.03 && Math.abs(prev.to - to) / span < 0.03) {
+        return;
+      }
+      lastRange.current = { from, to };
+      setViewRange({ from, to });
+      runDetect(
+        candles.filter((c) => c.time >= from && c.time <= to),
+        from,
+        to,
+      );
       const oldest = candles[0];
-      if (oldest && from <= oldest.time + 3 * 60_000 && !atMax) {
+      if (oldest && from <= oldest.time + 3 * TIMEFRAME_MS[timeframe] && !atMax) {
         void loadCandles(timeframe, oldest.time - 1, true);
       }
     },
@@ -157,7 +279,8 @@ export function CoinWorkspace({
 
   const visibleCards = useMemo(() => {
     return patterns.filter((p) => {
-      const ppai = p.formation === "CANDIDATE" || p.formation === "FORMING" || p.formation === "NEAR_COMPLETION";
+      if (p.timeframe !== timeframe) return false;
+      const ppai = isPpaiFormation(p.formation);
       if (ppai && !showPpai) return false;
       if (!ppai && !showPatterns) return false;
       if (filter === "bullish") return p.direction === "bullish";
@@ -165,12 +288,14 @@ export function CoinWorkspace({
       if (filter === "harmonic") return p.category === "harmonic";
       return true;
     });
-  }, [patterns, filter, showPatterns, showPpai]);
+  }, [patterns, filter, showPatterns, showPpai, timeframe]);
 
   const displayPlan = useMemo(() => {
     const last = candles[candles.length - 1];
-    return planDisplay(visibleCards, displayMode, selected?.id ?? null, 80, last?.time ?? 0, last?.close ?? 0);
-  }, [visibleCards, displayMode, selected, candles]);
+    const from = viewRange?.from ?? candles[0]?.time ?? 0;
+    const to = viewRange?.to ?? last?.time ?? 0;
+    return planDisplay(visibleCards, displayMode, selected?.id ?? primary?.id ?? null, 80, to, last?.close ?? 0, from);
+  }, [visibleCards, displayMode, selected, viewRange, primary, candles.length]);
 
   const openPattern = (item: DetectedPattern) => {
     setSelected(item);
@@ -188,7 +313,8 @@ export function CoinWorkspace({
     }
   };
 
-  const links = courseLinks;
+  const focus = selected ?? displayPlan.primary;
+  const others = (displayPlan.overlays.find((o) => o.pattern.id === focus?.id)?.cluster ?? []).filter((p) => p.id !== focus?.id);
 
   return (
     <div className="coin-app">
@@ -203,12 +329,16 @@ export function CoinWorkspace({
       </header>
       <div className="coin-tools">
         {ALL_TIMEFRAMES.map((tf) => (
-          <button key={tf} className={tf === timeframe ? "active" : ""} onClick={() => { setTimeframe(tf); setAnalysis(null); }}>
+          <button key={tf} className={tf === timeframe ? "active" : ""} onClick={() => switchTimeframe(tf)}>
             {tf}
           </button>
         ))}
-        <button type="button" className={displayMode === "focus" ? "active" : ""} onClick={() => setDisplayMode("focus")}>Focus</button>
-        <button type="button" className={displayMode === "history" ? "active" : ""} onClick={() => setDisplayMode("history")}>History</button>
+        <button type="button" className={displayMode === "focus" ? "active" : ""} onClick={() => setDisplayMode("focus")}>
+          Focus
+        </button>
+        <button type="button" className={displayMode === "history" ? "active" : ""} onClick={() => setDisplayMode("history")}>
+          History
+        </button>
         <label>
           <input type="checkbox" checked={showPatterns} onChange={(e) => setShowPatterns(e.target.checked)} /> Patterns
         </label>
@@ -247,14 +377,28 @@ export function CoinWorkspace({
             ))}
           </div>
           <div className="coin-metrics">
-            <div><p>Volume vs normal</p><b>{instrument?.baselines["5m"].multiplier ? `${instrument.baselines["5m"].multiplier.toFixed(1)}×` : UNAVAILABLE}</b></div>
-            <div><p>OI change</p><b>{instrument?.derivatives.openInterestChange == null ? UNAVAILABLE : `${instrument.derivatives.openInterestChange.toFixed(1)}%`}</b></div>
-            <div><p>Funding</p><b>{instrument?.derivatives.fundingRate == null ? UNAVAILABLE : `${instrument.derivatives.fundingRate.toFixed(3)}%`}</b></div>
+            <div>
+              <p>Volume vs normal</p>
+              <b>{instrument?.baselines["5m"].multiplier ? `${instrument.baselines["5m"].multiplier.toFixed(1)}×` : UNAVAILABLE}</b>
+            </div>
+            <div>
+              <p>OI change</p>
+              <b>{instrument?.derivatives.openInterestChange == null ? UNAVAILABLE : `${instrument.derivatives.openInterestChange.toFixed(1)}%`}</b>
+            </div>
+            <div>
+              <p>Funding</p>
+              <b>{instrument?.derivatives.fundingRate == null ? UNAVAILABLE : `${instrument.derivatives.fundingRate.toFixed(3)}%`}</b>
+            </div>
           </div>
           {displayPlan.overlays.length > 0 && (
             <div className="coin-cards">
               {displayPlan.overlays.map((card) => (
-                <button key={card.pattern.id} type="button" className={selected?.id === card.pattern.id ? "active" : ""} onClick={() => openPattern(card.pattern)}>
+                <button
+                  key={card.pattern.id}
+                  type="button"
+                  className={selected?.id === card.pattern.id ? "active" : ""}
+                  onClick={() => openPattern(card.pattern)}
+                >
                   <b>{patternName(card.pattern.type)}</b>
                   <span>{formationLabel(card.pattern)}</span>
                   <small>Quality {card.pattern.quality}/100</small>
@@ -280,10 +424,17 @@ export function CoinWorkspace({
               {analysis.potentialRr != null && <p>Potential R:R {analysis.potentialRr.toFixed(1)}</p>}
             </section>
           )}
+          {(courseLinks.volume || courseLinks.openInterest || courseLinks.funding) && (
+            <p className="coin-note">
+              {courseLinks.volume ? <a href={courseLinks.volume}>Volume</a> : null}
+              {courseLinks.openInterest ? <> · <a href={courseLinks.openInterest}>Open interest</a></> : null}
+              {courseLinks.funding ? <> · <a href={courseLinks.funding}>Funding</a></> : null}
+            </p>
+          )}
         </div>
         <PatternSidebar
-          pattern={selected ?? displayPlan.primary}
-          others={(displayPlan.overlays.find((o) => o.pattern.id === (selected ?? displayPlan.primary)?.id)?.cluster ?? []).filter((p) => p.id !== (selected ?? displayPlan.primary)?.id)}
+          pattern={focus}
+          others={others}
           highlight={highlight}
           onClose={() => setSelected(null)}
           onHighlight={() => setHighlight((v) => !v)}

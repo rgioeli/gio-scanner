@@ -4,8 +4,8 @@ import type { Timeframe } from "@/lib/types";
 export const patternConfig: PatternConfig = {
   minQuality: 62,
   minCandidateQuality: 55,
-  primarySwitchMargin: 8,
-  flagRetraceMin: 0.22,
+  primarySwitchMargin: 14,
+  flagRetraceMin: 0.12,
   flagRetraceMax: 0.62,
   pivotStrength: 3,
   maxFlagBars: 48,

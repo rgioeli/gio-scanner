@@ -49,8 +49,53 @@ describe("display relevance", () => {
     expect(displayRelevance(ppai, now, 110)).toBeGreaterThan(displayRelevance(old, now, 110));
     const plan = planDisplay([old, ppai], "focus", null, 40, now, 110);
     expect(plan.primary?.id).toBe("pennant");
+    expect(plan.overlays.filter((o) => o.render === "full")).toHaveLength(1);
     expect(plan.overlays.find((o) => o.pattern.id === "pennant")?.render).toBe("full");
-    expect(plan.overlays.find((o) => o.pattern.id === "old-g")?.render).toBe("marker");
+    expect(plan.overlays.find((o) => o.pattern.id === "old-g")).toBeUndefined();
+  });
+
+  it("zoomed-in recent forming pattern outranks an older flag still in a wide viewport", () => {
+    const now = 1_000_000;
+    const wide = stub({
+      id: "wide-flag",
+      type: "bull_flag",
+      formation: "FORMING",
+      quality: 86,
+      startTime: now - 400_000,
+      endTime: now - 120_000,
+    });
+    const tight = stub({
+      id: "tight-flag",
+      type: "bull_flag",
+      formation: "FORMING",
+      quality: 78,
+      startTime: now - 40_000,
+      endTime: now,
+      confirmationPrice: 110,
+      invalidationPrice: 108,
+      patternTarget: 116,
+    });
+    const zoomed = planDisplay([wide, tight], "focus", null, 20, now, 110, now - 50_000);
+    expect(zoomed.primary?.id).toBe("tight-flag");
+    expect(zoomed.overlays.some((o) => o.pattern.id === "wide-flag")).toBe(false);
+  });
+
+  it("does not promote a confirmed setup that already hit its target", () => {
+    const now = 200_000;
+    const done = stub({
+      id: "done",
+      type: "bull_flag",
+      formation: "VALIDATED",
+      confirmation: "CONFIRMED",
+      quality: 92,
+      startTime: now - 80_000,
+      endTime: now - 10_000,
+      patternTarget: 100,
+      invalidationPrice: 90,
+    });
+    const forming = stub({ id: "live", type: "bull_pennant", formation: "FORMING", quality: 70, startTime: now - 8_000, endTime: now });
+    const plan = planDisplay([done, forming], "focus", null, 40, now, 121, now - 90_000);
+    expect(plan.primary?.id).toBe("live");
   });
 
   it("History Mode displays markers and clicking expands exactly one pattern", () => {
@@ -77,5 +122,26 @@ describe("display relevance", () => {
     const plan = planDisplay([g, c, w], "focus", "c", 40, 40, 100);
     expect(plan.overlays[0]?.pattern.id).toBe("c");
     expect(plan.overlays[0]?.cluster.map((p) => p.id).sort()).toEqual(["c", "g", "w"]);
+  });
+
+  it("does not promote a wedge whose trendlines run backwards across the viewport", () => {
+    const now = 100_000;
+    const inverted = stub({
+      id: "wide",
+      type: "rising_wedge",
+      formation: "FORMING",
+      quality: 73,
+      startTime: now - 90_000,
+      endTime: now,
+      pivots: [
+        { time: now, price: 11.6, kind: "high", index: 80, label: "U1" },
+        { time: now - 80_000, price: 11.55, kind: "high", index: 8, label: "U2" },
+        { time: now, price: 11.45, kind: "low", index: 80, label: "L1" },
+        { time: now - 80_000, price: 11.4, kind: "low", index: 8, label: "L2" },
+      ],
+    });
+    const live = stub({ id: "live", type: "bull_flag", formation: "FORMING", quality: 68, startTime: now - 12_000, endTime: now });
+    const plan = planDisplay([inverted, live], "focus", null, 40, now, 110, now - 90_000);
+    expect(plan.primary?.id).toBe("live");
   });
 });

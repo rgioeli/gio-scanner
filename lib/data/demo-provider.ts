@@ -34,7 +34,7 @@ export class DemoProvider implements MarketProvider {
     const base = instrument?.price ?? 100;
     const step = TIMEFRAME_MS[timeframe];
     const seed = hash(symbol);
-    const count = Math.min(query.limit ?? 240, 500);
+    const count = Math.min(query.limit ?? 5_000, 5_000);
     const last = query.before ?? Date.now();
     return Array.from({ length: count }, (_, index) => {
       const time = last - (count - 1 - index) * step;

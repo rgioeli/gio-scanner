@@ -347,10 +347,29 @@ export class BinanceProvider implements MarketProvider {
   }
 
   async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
-    const limit = Math.min(query.limit ?? 240, 1500);
+    const limit = Math.min(query.limit ?? MAX_CANDLE_HISTORY, MAX_CANDLE_HISTORY);
     const interval = BINANCE_INTERVAL[timeframe];
-    const end = query.before ? `&endTime=${query.before}` : "";
-    const rows = await this.request<Kline[]>(`/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(limit, MAX_CANDLE_HISTORY)}${end}`);
-    return rows.map((row) => ({ time: row[0], open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]), volume: Number(row[7]) }));
+    const merged = new Map<number, Candle>();
+    let endTime = query.before;
+    for (let page = 0; page < 8 && merged.size < limit; page += 1) {
+      const batch = Math.min(1_500, limit - merged.size);
+      const end = endTime != null ? `&endTime=${endTime}` : "";
+      const rows = await this.request<Kline[]>(`/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${batch}${end}`);
+      if (!rows.length) break;
+      const pageRows = rows.map((row) => ({
+        time: row[0],
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+        volume: Number(row[7]),
+      }));
+      for (const candle of pageRows) merged.set(candle.time, candle);
+      const oldest = pageRows[0]!.time;
+      if (endTime != null && oldest >= endTime) break;
+      endTime = oldest - 1;
+      if (pageRows.length < batch) break;
+    }
+    return [...merged.values()].sort((a, b) => a.time - b.time).slice(-limit);
   }
 }

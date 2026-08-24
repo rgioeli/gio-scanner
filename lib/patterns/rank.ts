@@ -1,28 +1,47 @@
 import { patternConfig } from "./config";
+import { isPpaiFormation } from "./lifecycle";
+import { liveScore } from "./score";
+import { isTradeable, tradeScore, type TradeView } from "./trade";
 import type { DetectedPattern } from "./types";
 
+export { liveScore };
+
 export function rankPatterns(items: DetectedPattern[]): DetectedPattern[] {
-  const weight = (item: DetectedPattern) => {
-    const f =
-      item.formation === "VALIDATED" ? 400 :
-      item.formation === "NEAR_COMPLETION" ? 240 :
-      item.formation === "FORMING" ? 140 :
-      item.formation === "CANDIDATE" ? 60 : 0;
-    const c = item.confirmation === "CONFIRMED" ? 80 : item.confirmation === "AWAITING_CONFIRMATION" ? 20 : 0;
-    return f + c + item.quality;
-  };
-  return [...items].sort((a, b) => weight(b) - weight(a));
+  return [...items].sort((a, b) => liveScore(b) - liveScore(a) || b.quality - a.quality);
 }
 
-export function selectPrimary(ranked: DetectedPattern[], previousPrimaryId?: string | null): DetectedPattern | null {
-  const ordered = rankPatterns(ranked);
-  if (!ordered.length) return null;
-  const best = ordered[0]!;
+export function selectPrimary(
+  ranked: DetectedPattern[],
+  previousPrimaryId?: string | null,
+  view?: TradeView,
+): DetectedPattern | null {
+  const live = rankPatterns(
+    ranked.filter((item) => !["INVALIDATED", "EXPIRED", "SUPERSEDED"].includes(item.formation) && item.confirmation !== "FAILED"),
+  );
+  const pool = view
+    ? [...live].filter((item) => isTradeable(item, view.lastPrice, view.viewFrom, view.viewTo)).sort(
+        (a, b) => tradeScore(b, view.lastPrice, view.viewFrom, view.viewTo) - tradeScore(a, view.lastPrice, view.viewFrom, view.viewTo),
+      )
+    : live;
+  const candidates = pool.length ? pool : live;
+  if (!candidates.length) return null;
+  const best = candidates[0]!;
   if (!previousPrimaryId) return best;
-  const previous = ordered.find((item) => item.id === previousPrimaryId);
+  const previous = candidates.find((item) => item.id === previousPrimaryId);
   if (!previous) return best;
   if (best.id === previous.id) return best;
-  if (best.quality < previous.quality + patternConfig.primarySwitchMargin && !["INVALIDATED", "EXPIRED", "SUPERSEDED"].includes(previous.formation)) {
+  const score = (item: DetectedPattern) =>
+    view ? tradeScore(item, view.lastPrice, view.viewFrom, view.viewTo) : liveScore(item);
+  const ahead = score(best) - score(previous);
+  if (ahead < patternConfig.primarySwitchMargin && isPpaiFormation(previous.formation)) return previous;
+  if (ahead < patternConfig.primarySwitchMargin && previous.formation === "VALIDATED" && !isPpaiFormation(best.formation)) {
+    return previous;
+  }
+  if (
+    best.quality < previous.quality + patternConfig.primarySwitchMargin &&
+    isPpaiFormation(previous.formation) &&
+    isPpaiFormation(best.formation)
+  ) {
     return previous;
   }
   return best;

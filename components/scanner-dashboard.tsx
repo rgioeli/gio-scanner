@@ -97,7 +97,7 @@ function Status({ snapshot }: { snapshot: MarketSnapshot | null }) {
             ? "PROVIDER UNAVAILABLE"
             : "CONNECTING…";
   return (
-    <span className={`status ${status}`}>
+    <span className={`status ${status}`} suppressHydrationWarning>
       <i />
       {copy}
     </span>
@@ -184,16 +184,17 @@ function writeCachedSnapshot(snapshot: MarketSnapshot) {
 
 export function ScannerDashboard() {
   const router = useRouter();
-  const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(() =>
-    typeof window === "undefined" ? null : readCachedSnapshot(),
-  );
+  const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [minimumVolume, setMinimumVolume] = useState(0);
-  const [eventState, setEventState] = useState<
-    "connecting" | "connected" | "failed"
-  >(() => (typeof window !== "undefined" && readCachedSnapshot() ? "connected" : "connecting"));
+  const [eventState, setEventState] = useState<"connecting" | "connected" | "failed">("connecting");
   useEffect(() => {
+    const cached = readCachedSnapshot();
+    if (cached) {
+      setSnapshot(cached);
+      setEventState("connected");
+    }
     let active = true;
     let errors = 0;
     const applySnapshot = (data: MarketSnapshot) => {

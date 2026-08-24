@@ -26,20 +26,22 @@ export function patternName(type: PatternType): string {
   return NAMES[type];
 }
 
+function impulseTag(pattern: DetectedPattern) {
+  return pattern.type === "bull_flag" || pattern.type === "bear_flag" ? " with impulse" : "";
+}
+
 export function formationLabel(pattern: DetectedPattern): string {
+  const name = `${patternName(pattern.type)}${impulseTag(pattern)}`;
   if (pattern.formation === "VALIDATED") {
-    if (pattern.confirmation === "CONFIRMED") return `${patternName(pattern.type)} · Breakout Confirmed`;
-    if (pattern.confirmation === "AWAITING_CONFIRMATION") return `${patternName(pattern.type)} · Validated · Awaiting Breakout`;
-    return `${patternName(pattern.type)} · Validated`;
+    if (pattern.confirmation === "CONFIRMED") return `${name} · In play`;
+    if (pattern.confirmation === "AWAITING_CONFIRMATION") return `${name} · Awaiting breakout`;
+    if (pattern.confirmation === "APPROACHING") return `${name} · Approaching breakout`;
+    return `${name} · Validated`;
   }
-  if (pattern.formation === "INVALIDATED") return `${patternName(pattern.type)} · Invalidated`;
-  if (pattern.formation === "EXPIRED") return `${patternName(pattern.type)} · Expired`;
-  if (pattern.formation === "SUPERSEDED") return `${patternName(pattern.type)} · Superseded`;
-  const stage =
-    pattern.formation === "NEAR_COMPLETION" ? "Near Completion" :
-    pattern.formation === "FORMING" ? "Forming" :
-    "Candidate";
-  return `PPAi · ${patternName(pattern.type)} ${stage}`;
+  if (pattern.formation === "INVALIDATED") return `${name} · Invalidated`;
+  if (pattern.formation === "EXPIRED") return `${name} · Expired`;
+  if (pattern.formation === "SUPERSEDED") return `${name} · Superseded`;
+  return `PPAi · ${name} · Currently forming`;
 }
 
 export function weightedMatch(parts: ScoreBreakdown[]): number {
@@ -54,4 +56,24 @@ export function emptyGeometry() {
 
 export function pivot(time: number, price: number, kind: Pivot["kind"], index: number, label?: string): Pivot {
   return { time, price, kind, index, label };
+}
+
+/** One or two characters that fit inside a chart pivot marker. */
+export function shortPivotLabel(label?: string): string {
+  if (!label) return "";
+  const map: Record<string, string> = {
+    impulse: "P",
+    pole: "T",
+    flag: "F",
+    "flag-end": "E",
+    level: "L",
+    break: "B",
+    "upper-left": "U1",
+    "upper-right": "U2",
+    "lower-left": "L1",
+    "lower-right": "L2",
+  };
+  if (map[label]) return map[label];
+  if (label.length <= 2) return label;
+  return label.slice(0, 2).toUpperCase();
 }

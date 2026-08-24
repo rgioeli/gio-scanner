@@ -38,6 +38,32 @@ function asList(item: DetectedPattern | DetectedPattern[] | null): DetectedPatte
   return Array.isArray(item) ? item : [item];
 }
 
+const CLASSIC_CONTINUATION = new Set(["bull_flag", "bear_flag", "bull_pennant", "bear_pennant"]);
+const GENERIC_BREAK = new Set(["breakout", "breakdown", "breakout_retest", "breakdown_retest"]);
+
+function intervalsTouch(a: DetectedPattern, b: DetectedPattern) {
+  const grace = Math.max(a.endTime - a.startTime, 1) * 0.4;
+  return a.startTime <= b.endTime && b.startTime <= a.endTime + grace;
+}
+
+function preferClassicContinuation(items: DetectedPattern[]) {
+  const classic = items.filter((p) => CLASSIC_CONTINUATION.has(p.type) && p.quality >= 52);
+  if (!classic.length) return items;
+  const withoutPennantDup = items.filter((p) => {
+    if (p.type !== "bull_pennant" && p.type !== "bear_pennant") return true;
+    return !classic.some((c) => (c.type === "bull_flag" || c.type === "bear_flag") && c.direction === p.direction && intervalsTouch(c, p));
+  });
+  return withoutPennantDup.filter((p) => {
+    if (CLASSIC_CONTINUATION.has(p.type)) return true;
+    const clash = classic.some((c) => intervalsTouch(c, p));
+    if (!clash) return true;
+    if (GENERIC_BREAK.has(p.type)) return false;
+    if (p.type === "rising_wedge" || p.type === "falling_wedge") return false;
+    if (p.type === "ascending_triangle" || p.type === "descending_triangle" || p.type === "symmetrical_triangle") return false;
+    return true;
+  });
+}
+
 export function findPatterns(input: FindPatternsInput): FindPatternsResult {
   const empty: FindPatternsResult = {
     patterns: [],
@@ -94,11 +120,12 @@ export function findPatterns(input: FindPatternsInput): FindPatternsResult {
       found.push(applyLifecycle(carryIdentity(previous, item), ctx));
     }
   }
+  const kept = preferClassicContinuation(found);
   const activeCandidates: DetectedPattern[] = [];
   const validatedPatterns: DetectedPattern[] = [];
   const historicalCompletedPatterns: DetectedPattern[] = [];
   const deadCandidates: DetectedPattern[] = [];
-  for (const item of found) {
+  for (const item of kept) {
     if (isDeadFormation(item.formation)) deadCandidates.push(item);
     else if (item.formation === "VALIDATED") {
       validatedPatterns.push(item);
@@ -106,6 +133,11 @@ export function findPatterns(input: FindPatternsInput): FindPatternsResult {
     } else if (isPpaiFormation(item.formation)) activeCandidates.push(item);
   }
   const display = rankPatterns([...activeCandidates, ...validatedPatterns]);
+  const lastClose = closed[closed.length - 1]!.close;
+  const view =
+    input.viewFrom != null && input.viewTo != null
+      ? { lastPrice: input.lastPrice ?? lastClose, viewFrom: input.viewFrom, viewTo: input.viewTo }
+      : undefined;
   if (input.debugLifecycle || process.env.PPAI_LIFECYCLE_DEBUG === "1") {
     for (const item of display.filter((p) => p.category === "harmonic")) {
       console.debug("[ppai-lifecycle]", item.lifecycle ?? { patternId: item.id, formation: item.formation });
@@ -113,7 +145,7 @@ export function findPatterns(input: FindPatternsInput): FindPatternsResult {
   }
   return {
     patterns: display,
-    primary: selectPrimary(display, input.previousPrimaryId),
+    primary: selectPrimary(display, input.previousPrimaryId, view),
     activeCandidates,
     validatedPatterns,
     historicalCompletedPatterns,

@@ -2,6 +2,7 @@
 
 import { X } from "lucide-react";
 import { formationLabel, patternName } from "@/lib/patterns/copy";
+import { rewardRisk } from "@/lib/patterns/trade";
 import type { DetectedPattern } from "@/lib/patterns/types";
 
 function money(value: number | null) {
@@ -50,8 +51,12 @@ export function PatternSidebar({
         {ppai && <div className="cell"><dt>Formation</dt><dd>{pattern.formationProgress}%</dd></div>}
       </div>
       <p>Confirmation {money(pattern.confirmationPrice)}</p>
-      <p>Invalidation {money(pattern.invalidationPrice)}</p>
-      <p>{ppai ? "Potential target" : "Target"} {money(pattern.patternTarget)}</p>
+      <p>Stop loss {money(pattern.invalidationPrice)}</p>
+      <p>{ppai ? "Take profit (projected)" : "Take profit"} {money(pattern.patternTarget)}</p>
+      {(() => {
+        const rr = rewardRisk(pattern, pattern.confirmationPrice ?? pattern.pivots.at(-1)?.price ?? 0);
+        return rr != null ? <p>Potential R:R {rr.toFixed(1)}</p> : null;
+      })()}
       {pattern.przLow != null && pattern.przHigh != null && <p>Projected D / PRZ {money(pattern.przLow)} – {money(pattern.przHigh)}</p>}
       <p>{pattern.explanation}</p>
       <h3>Why this was detected</h3>

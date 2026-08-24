@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createChart, type IChartApi, type ISeriesApi, type Logical, type UTCTimestamp } from "lightweight-charts";
 import type { Candle } from "@/lib/types";
+import { shortPivotLabel } from "@/lib/patterns/copy";
 import { chartLabel, patternTheme } from "@/lib/patterns/style";
 import type { OverlayItem, OverlayRender } from "@/lib/patterns/display";
 import type { DetectedPattern } from "@/lib/patterns/types";
@@ -14,18 +15,33 @@ function isPpai(pattern: DetectedPattern) {
   return pattern.formation === "CANDIDATE" || pattern.formation === "FORMING" || pattern.formation === "NEAR_COMPLETION";
 }
 
-function nearestIndex(time: number, candles: Candle[]) {
+function timeToLogical(time: number, candles: Candle[]) {
   if (!candles.length) return 0;
-  let best = 0;
-  let dist = Math.abs(candles[0]!.time - time);
-  for (let i = 1; i < candles.length; i++) {
-    const d = Math.abs(candles[i]!.time - time);
-    if (d < dist) {
-      best = i;
-      dist = d;
-    }
+  if (candles.length === 1) return 0;
+  const first = candles[0]!.time;
+  const last = candles[candles.length - 1]!.time;
+  const step = (last - first) / (candles.length - 1) || 1;
+  if (time <= first) return (time - first) / step;
+  if (time >= last) return candles.length - 1 + (time - last) / step;
+  let lo = 0;
+  let hi = candles.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid]!.time <= time) lo = mid;
+    else hi = mid;
   }
-  return best;
+  const t0 = candles[lo]!.time;
+  const t1 = candles[hi]!.time;
+  if (t1 === t0) return lo;
+  return lo + (time - t0) / (t1 - t0);
+}
+
+function toneColor(tone: string | undefined, fallback: string) {
+  if (tone === "target") return "#4ade80";
+  if (tone === "invalidation") return "#f43f5e";
+  if (tone === "breakout") return "#c4b5fd";
+  if (tone === "projection") return "#a78bfa";
+  return fallback;
 }
 
 function measurePane(wrap: HTMLElement, host: HTMLElement): Pane {
@@ -64,6 +80,7 @@ export function PatternChart({
   const onRange = useRef(onVisibleRange);
   const ignoreRange = useRef(false);
   const rangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSentRange = useRef<{ from: number; to: number } | null>(null);
   const fittedKey = useRef<string | null>(null);
   const prevFirstTime = useRef<number | null>(null);
   const prevCount = useRef(0);
@@ -74,7 +91,13 @@ export function PatternChart({
     const from = Number(range.from) * 1000;
     const to = Number(range.to) * 1000;
     if (rangeTimer.current) clearTimeout(rangeTimer.current);
-    const send = () => onRange.current(from, to);
+    const send = () => {
+      const prev = lastSentRange.current;
+      const span = Math.max(to - from, 1);
+      if (prev && Math.abs(prev.from - from) / span < 0.025 && Math.abs(prev.to - to) / span < 0.025) return;
+      lastSentRange.current = { from, to };
+      onRange.current(from, to);
+    };
     if (immediate) send();
     else rangeTimer.current = setTimeout(send, 500);
   }, []);
@@ -93,8 +116,8 @@ export function PatternChart({
     const c = chart.current;
     const data = candlesRef.current;
     if (!s || !c || !data.length) return null;
-    const index = nearestIndex(time, data);
-    const x = c.timeScale().logicalToCoordinate(index as Logical);
+    const logical = timeToLogical(time, data);
+    const x = c.timeScale().logicalToCoordinate(logical as Logical);
     const y = s.priceToCoordinate(price);
     if (x == null || y == null) return null;
     return { x, y };
@@ -107,7 +130,7 @@ export function PatternChart({
     const items = overlays?.length
       ? overlays
       : patterns.map((pattern) => ({ pattern, render: "full" as OverlayRender, showLevels: true, cluster: [pattern] }));
-    setShapes(buildShapes(items, selectedId, highlight, toPoint, bars));
+    setShapes(buildShapes(items, selectedId, highlight, toPoint, bars, pane.width || host.current?.clientWidth || 800));
   }, [patterns, overlays, selectedId, highlight, toPoint]);
 
   const refreshRef = useRef(refresh);
@@ -119,7 +142,12 @@ export function PatternChart({
       layout: { background: { color: "#0b0f14" }, textColor: "#9aa4b2" },
       grid: { vertLines: { color: "#1d2630" }, horzLines: { color: "#1d2630" } },
       rightPriceScale: { borderColor: "#2a3541", minimumWidth: 64 },
-      timeScale: { borderColor: "#2a3541", timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderColor: "#2a3541",
+        timeVisible: true,
+        secondsVisible: false,
+        shiftVisibleRangeOnNewBar: false,
+      },
       handleScroll: { mouseWheel: true, pressedMouseMove: true },
       handleScale: { axisPressedMouseMove: true, mouseWheel: true },
       height: 520,
@@ -199,15 +227,53 @@ export function PatternChart({
   }, [emitViewport]);
 
   useEffect(() => {
-    if (!series.current || !candles.length) return;
+    if (!series.current) return;
     const scale = chart.current?.timeScale();
-    const logical = scale?.getVisibleLogicalRange();
+    const isNewSeries = fittedKey.current !== seriesKey;
+
+    if (!candles.length) {
+      if (isNewSeries) {
+        ignoreRange.current = true;
+        series.current.setData([]);
+        fittedKey.current = seriesKey;
+        prevFirstTime.current = null;
+        prevCount.current = 0;
+        lastSentRange.current = null;
+        requestAnimationFrame(() => {
+          ignoreRange.current = false;
+        });
+      }
+      return;
+    }
+
     const firstTime = candles[0]!.time;
-    const prepended =
-      fittedKey.current === seriesKey &&
-      prevFirstTime.current != null &&
-      firstTime < prevFirstTime.current;
+    const last = candles[candles.length - 1]!;
+    const sameWindow =
+      !isNewSeries &&
+      prevCount.current === candles.length &&
+      prevFirstTime.current === firstTime;
+
+    if (sameWindow) {
+      ignoreRange.current = true;
+      series.current.update({
+        time: Math.floor(last.time / 1000) as UTCTimestamp,
+        open: last.open,
+        high: last.high,
+        low: last.low,
+        close: last.close,
+      });
+      requestAnimationFrame(() => {
+        ignoreRange.current = false;
+        refreshRef.current();
+      });
+      return;
+    }
+
+    const logical = scale?.getVisibleLogicalRange();
+    const prepended = !isNewSeries && prevFirstTime.current != null && firstTime < prevFirstTime.current;
     const extra = prepended ? candles.length - prevCount.current : 0;
+    const followingLive = Boolean(!isNewSeries && logical && prevCount.current > 0 && Number(logical.to) >= prevCount.current - 2);
+    const added = !isNewSeries && !prepended && prevCount.current > 0 ? candles.length - prevCount.current : 0;
 
     ignoreRange.current = true;
     series.current.setData(
@@ -220,12 +286,14 @@ export function PatternChart({
       })),
     );
 
-    const isNewSeries = fittedKey.current !== seriesKey;
     if (isNewSeries) {
+      lastSentRange.current = null;
       scale?.fitContent();
       fittedKey.current = seriesKey;
     } else if (logical && extra > 0) {
       scale?.setVisibleLogicalRange({ from: logical.from + extra, to: logical.to + extra });
+    } else if (logical && followingLive && added > 0) {
+      scale?.setVisibleLogicalRange({ from: logical.from + added, to: logical.to + added });
     } else if (logical) {
       scale?.setVisibleLogicalRange(logical);
     }
@@ -235,7 +303,7 @@ export function PatternChart({
     requestAnimationFrame(() => {
       ignoreRange.current = false;
       refreshRef.current();
-      if (isNewSeries || extra > 0) emitViewport(true);
+      if (isNewSeries || extra > 0 || added > 0) emitViewport(true);
     });
   }, [candles, seriesKey, emitViewport]);
 
@@ -266,35 +334,51 @@ export function PatternChart({
               <polygon
                 points={shape.polygon}
                 fill={shape.fill}
-                stroke={shape.stroke}
-                strokeWidth={shape.active ? 2.5 : 1.7}
-                strokeDasharray={shape.dashed ? "7 5" : undefined}
+                stroke="none"
                 className="coin-hit"
                 onClick={() => onSelect(shape.pattern)}
               />
             )}
             {shape.lines.map((line, index) => (
-              <line
-                key={index}
-                x1={line.x1}
-                y1={line.y1}
-                x2={line.x2}
-                y2={line.y2}
-                stroke={line.color}
-                strokeWidth={shape.active ? 2.2 : 1.6}
-                strokeDasharray={line.dashed ? "6 4" : undefined}
-              />
-            ))}
-            {shape.points.map((point, index) => (
               <g key={index}>
-                <circle cx={point.x} cy={point.y} r={point.label ? 8 : 3.5} fill={shape.stroke} stroke="#0b0f14" strokeWidth="1.4" />
-                {point.label ? (
-                  <text x={point.x} y={point.y + 3} textAnchor="middle" fill="#0b0f14" fontSize="9" fontWeight="700">
-                    {point.label}
+                {line.arrow ? (
+                  <defs>
+                    <marker id={`${shape.id}-arrow-${index}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill={line.color} />
+                    </marker>
+                  </defs>
+                ) : null}
+                <line
+                  x1={line.x1}
+                  y1={line.y1}
+                  x2={line.x2}
+                  y2={line.y2}
+                  stroke={line.color}
+                  strokeWidth={line.arrow ? (shape.active ? 2.4 : 1.8) : shape.active ? 2.2 : 1.6}
+                  strokeDasharray={line.dashed ? "6 4" : undefined}
+                  markerEnd={line.arrow ? `url(#${shape.id}-arrow-${index})` : undefined}
+                />
+                {line.tag ? (
+                  <text x={line.x2 + 6} y={line.y2 + 4} fill={line.color} fontSize="10" fontWeight="700">
+                    {line.tag}
                   </text>
                 ) : null}
               </g>
             ))}
+            {shape.points.map((point, index) => {
+              const tag = shortPivotLabel(point.label);
+              const r = !tag ? 3.5 : tag.length > 1 ? 11 : 9;
+              return (
+                <g key={index}>
+                  <circle cx={point.x} cy={point.y} r={r} fill={shape.stroke} stroke="#0b0f14" strokeWidth="1.4" />
+                  {tag ? (
+                    <text x={point.x} y={point.y + 4} textAnchor="middle" fill="#0b0f14" fontSize={tag.length > 1 ? 9 : 11} fontWeight="800">
+                      {tag}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })}
             {shape.label && (
               <g className="coin-hit" onClick={() => onSelect(shape.pattern)}>
                 <text x={shape.label.x} y={shape.label.y} fill={shape.text} fontSize="12" fontWeight="700">
@@ -305,6 +389,11 @@ export function PatternChart({
                 </text>
               </g>
             )}
+            {shape.captions.map((caption, index) => (
+              <text key={index} x={caption.x} y={caption.y} fill={shape.text} fontSize="10" fontWeight="600" opacity="0.9">
+                {caption.text}
+              </text>
+            ))}
           </g>
         ))}
       </svg>
@@ -313,10 +402,9 @@ export function PatternChart({
   );
 }
 
-function capRender(render: OverlayRender, bars: number, selected: boolean): OverlayRender {
-  if (selected) return render === "marker" ? "full" : render;
-  if (bars >= 140) return render === "full" ? "simple" : "marker";
-  if (bars >= 48 && render === "full") return "simple";
+function capRender(render: OverlayRender, bars: number, selected: boolean, _pattern: DetectedPattern): OverlayRender {
+  if (selected) return "full";
+  if (bars >= 220) return render === "full" ? "simple" : "marker";
   return render;
 }
 
@@ -326,6 +414,7 @@ function buildShapes(
   highlight: boolean,
   toPoint: (time: number, price: number) => Pt | null,
   visibleBars: number,
+  paneWidth: number,
 ) {
   return items.map((item) => {
     const pattern = item.pattern;
@@ -333,7 +422,7 @@ function buildShapes(
     const dashed = isPpai(pattern);
     const active = pattern.id === selectedId;
     const dim = Boolean(highlight && selectedId && !active);
-    const render = capRender(item.render, visibleBars, active);
+    const render = capRender(item.render, visibleBars, active, pattern);
     const pts: Array<Pt & { label?: string }> = [];
     for (const pv of pattern.pivots) {
       const pt = toPoint(pv.time, pv.price);
@@ -357,57 +446,87 @@ function buildShapes(
         polygon: "",
         lines: [],
         points: [],
+        captions: [],
         label: null,
         marker: anchor ? { x: anchor.x, y: anchor.y, diamond, title: chartLabel(pattern).replace("PPAi · ", "") } : null,
       };
     }
 
-    const lines: { x1: number; y1: number; x2: number; y2: number; color: string; dashed?: boolean }[] = [];
+    const lines: { x1: number; y1: number; x2: number; y2: number; color: string; dashed?: boolean; tag?: string; arrow?: boolean }[] = [];
+    const maxSpan = Math.max(paneWidth * 0.72, 80);
     for (const line of pattern.geometry.lines) {
       if (render === "simple" && line.role !== "structure") continue;
-      const from = toPoint(line.from.time, line.from.price);
-      const to = toPoint(line.to.time, line.to.price);
-      if (!from || !to) continue;
+      const a = toPoint(line.from.time, line.from.price);
+      const b = toPoint(line.to.time, line.to.price);
+      if (!a || !b) continue;
+      if (Math.abs(b.x - a.x) > maxSpan) continue;
       lines.push({
-        x1: from.x,
-        y1: from.y,
-        x2: to.x,
-        y2: to.y,
-        color: theme.stroke,
-        dashed: dashed || line.style === "dashed",
+        x1: a.x,
+        y1: a.y,
+        x2: b.x,
+        y2: b.y,
+        color: toneColor(line.tone, theme.stroke),
+        dashed: line.style === "dashed",
+        tag: line.tag,
+        arrow: line.arrow,
       });
     }
 
     let polygon = "";
+    const structure = pattern.geometry.lines.filter((line) => line.role === "structure");
     if (render === "full" && pattern.category === "harmonic") {
       const body = pts.filter((p) => p.label !== "D").slice(0, 5);
       if (body.length >= 3) polygon = body.map((p) => `${p.x},${p.y}`).join(" ");
+    } else if (render === "full" && structure.length >= 2) {
+      const upper = structure.length >= 3 ? structure[1]! : structure[0]!;
+      const lower = structure.length >= 3 ? structure[2]! : structure[1]!;
+      const a = toPoint(upper.from.time, upper.from.price);
+      const b = toPoint(upper.to.time, upper.to.price);
+      const c = toPoint(lower.to.time, lower.to.price);
+      const d = toPoint(lower.from.time, lower.from.price);
+      if (a && b && c && d && Math.abs(b.x - a.x) <= maxSpan) polygon = `${a.x},${a.y} ${b.x},${b.y} ${c.x},${c.y} ${d.x},${d.y}`;
     } else if (render === "full" && pattern.geometry.zones.length) {
       const zone = pattern.geometry.zones[0]!;
       const a = toPoint(zone.fromTime, zone.high);
       const b = toPoint(zone.toTime, zone.high);
       const c = toPoint(zone.toTime, zone.low);
       const d = toPoint(zone.fromTime, zone.low);
-      if (a && b && c && d) polygon = `${a.x},${a.y} ${b.x},${b.y} ${c.x},${c.y} ${d.x},${d.y}`;
+      if (a && b && c && d && Math.abs(b.x - a.x) <= maxSpan) polygon = `${a.x},${a.y} ${b.x},${b.y} ${c.x},${c.y} ${d.x},${d.y}`;
     } else if (render === "full" && pts.length >= 3) {
-      polygon = pts.map((row) => `${row.x},${row.y}`).join(" ");
+      const xs = pts.map((p) => p.x);
+      if (Math.max(...xs) - Math.min(...xs) <= maxSpan) polygon = pts.map((row) => `${row.x},${row.y}`).join(" ");
     }
 
-    if (item.showLevels && render === "full") {
-      const right = pts[pts.length - 1];
-      const left = pts[0];
-      const level = (price: number | null, color: string) => {
+    const clustered = (() => {
+      if (!pts.length) return pts;
+      const latest = Math.max(...pts.map((p) => p.x));
+      const kept = pts.filter((p) => latest - p.x <= maxSpan);
+      return kept.length ? kept : pts.slice(-4);
+    })();
+
+    const hasOwnLevels = pattern.geometry.lines.some((line) => line.tag);
+    if (item.showLevels && render === "full" && !hasOwnLevels) {
+      const right = clustered[clustered.length - 1];
+      const left = clustered[0];
+      const level = (price: number | null, color: string, tag: string) => {
         if (price == null || !left || !right) return;
+        if (Math.abs(right.x - left.x) > maxSpan) return;
         const p = toPoint(pattern.endTime, price);
         if (!p) return;
-        lines.push({ x1: left.x, y1: p.y, x2: right.x + 24, y2: p.y, color, dashed: true });
+        lines.push({ x1: left.x, y1: p.y, x2: right.x + 48, y2: p.y, color, dashed: true, tag });
       };
-      level(pattern.confirmationPrice, "#4ade80");
-      level(pattern.patternTarget, "#4ade80");
-      level(pattern.invalidationPrice, "#f43f5e");
+      level(pattern.patternTarget, "#4ade80", "Take profit");
+      level(pattern.invalidationPrice, "#f43f5e", "Stop loss");
     }
 
-    const labelPt = pts[0];
+    const captions = (pattern.geometry.captions ?? [])
+      .map((caption) => {
+        const pt = toPoint(caption.time, caption.price);
+        return pt ? { x: pt.x, y: pt.y + 16, text: caption.text } : null;
+      })
+      .filter((row): row is { x: number; y: number; text: string } => Boolean(row));
+
+    const labelPt = clustered.at(-1) ?? clustered[0];
     return {
       id: pattern.id,
       pattern,
@@ -419,7 +538,8 @@ function buildShapes(
       dim,
       polygon,
       lines,
-      points: render === "full" ? pts : pts.slice(0, 3),
+      points: render === "full" ? clustered : clustered.slice(0, 3),
+      captions,
       label: labelPt ? { x: labelPt.x, y: labelPt.y - 22, title: chartLabel(pattern) } : null,
       marker: null,
     };

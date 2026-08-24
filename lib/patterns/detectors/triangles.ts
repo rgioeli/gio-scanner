@@ -36,10 +36,13 @@ function triangleWindow(
   if (!ok) return null;
 
   const last = window[window.length - 1]!;
-  const leftHigh: Pivot = useHighs?.[0] ?? pivot(window[0]!.time, avg(firstH), "high", from);
-  const rightHigh: Pivot = useHighs?.at(-1) ?? pivot(last.time, Math.max(...lastH), "high", to);
-  const leftLow: Pivot = useLows?.[0] ?? pivot(window[0]!.time, avg(firstL), "low", from);
-  const rightLow: Pivot = useLows?.at(-1) ?? pivot(last.time, Math.min(...lastL), "low", to);
+  const highsByTime = [...(useHighs ?? [])].sort((a, b) => a.time - b.time);
+  const lowsByTime = [...(useLows ?? [])].sort((a, b) => a.time - b.time);
+  const leftHigh: Pivot = highsByTime[0] ?? pivot(window[0]!.time, avg(firstH), "high", from);
+  const rightHigh: Pivot = highsByTime.at(-1) ?? pivot(last.time, Math.max(...lastH), "high", to);
+  const leftLow: Pivot = lowsByTime[0] ?? pivot(window[0]!.time, avg(firstL), "low", from);
+  const rightLow: Pivot = lowsByTime.at(-1) ?? pivot(last.time, Math.min(...lastL), "low", to);
+  if (rightHigh.time <= leftHigh.time || rightLow.time <= leftLow.time) return null;
   const resist = rightHigh.price;
   const support = rightLow.price;
   const height = Math.abs(leftHigh.price - leftLow.price);
@@ -61,10 +64,17 @@ function triangleWindow(
 
   const target = (kind === "descending" || kind === "rising_wedge") ? breakLevel - height : breakLevel + height;
   const dir = kind === "descending" || kind === "rising_wedge" ? "bearish" : "bullish";
-  const p1 = { ...leftHigh, label: "upper-left" };
-  const p2 = { ...rightHigh, label: "upper-right" };
-  const p3 = { ...leftLow, label: "lower-left" };
-  const p4 = { ...rightLow, label: "lower-right" };
+  const p1 = { ...leftHigh, label: "U1" };
+  const p3 = { ...leftLow, label: "L1" };
+  const span = Math.max(rightHigh.time, rightLow.time) - Math.min(leftHigh.time, leftLow.time);
+  if (span <= 0) return null;
+  const tExt = Math.max(rightHigh.time, rightLow.time) + Math.max(span * 0.12, 1);
+  const extend = (a: Pivot, b: Pivot, time: number): Pivot => {
+    const t = (time - a.time) / Math.max(b.time - a.time, 1);
+    return { ...b, time, price: a.price + (b.price - a.price) * t };
+  };
+  const p2 = { ...extend(p1, { ...rightHigh, label: "U2" }, tExt), label: "U2" };
+  const p4 = { ...extend(p3, { ...rightLow, label: "L2" }, tExt), label: "L2" };
 
   return {
     id: structureId(type, [p1, p3]),
@@ -100,10 +110,27 @@ function triangleWindow(
     breakdown: [{ name: "Geometry", score: quality, note: kind }],
     geometry: {
       lines: [
-        { from: p1, to: p2, style: "dashed", role: "structure" },
-        { from: p3, to: p4, style: "dashed", role: "structure" },
+        { from: p1, to: p2, style: "dashed", role: "structure", tone: "structure" },
+        { from: p3, to: p4, style: "dashed", role: "structure", tone: "structure" },
+        {
+          from: { ...p1, time: Math.min(p1.time, p3.time) + span * 0.55, price: breakLevel, label: "BO" },
+          to: { ...p2, time: tExt, price: breakLevel, label: "BO" },
+          style: "dashed",
+          role: "confirmation",
+          tone: "breakout",
+          tag: `Breakout pending ${breakLevel.toFixed(2)}`,
+        },
+        {
+          from: { ...p3, time: Math.min(p1.time, p3.time) + span * 0.55, price: target, label: "TP" },
+          to: { ...p4, time: tExt, price: target, label: "TP" },
+          style: "dashed",
+          role: "target",
+          tone: "target",
+          tag: `Potential target ${target.toFixed(2)}`,
+        },
       ],
       zones: [],
+      captions: [{ time: last.time, price: (support + resist) / 2, text: closedBreak ? "Breakout in play" : "Pattern still developing — not confirmed yet." }],
     },
     stage,
     stageCount: 7,
@@ -119,14 +146,15 @@ function enumerateTriangles(
 ): DetectedPattern[] {
   const byId = new Map<string, DetectedPattern>();
   const len = 24;
-  for (let to = len; to < ctx.closed.length; to += 3) {
+  const startTo = Math.max(len, ctx.closed.length - 72);
+  for (let to = startTo; to < ctx.closed.length; to += 2) {
     const from = to - len + 1;
     const item = triangleWindow(ctx, type, kind, from, to);
     if (!item) continue;
     const prior = byId.get(item.id);
-    if (!prior || item.quality >= prior.quality) byId.set(item.id, item);
+    if (!prior || item.endTime >= prior.endTime) byId.set(item.id, item);
   }
-  return [...byId.values()];
+  return [...byId.values()].sort((a, b) => b.endTime - a.endTime || b.quality - a.quality).slice(0, 1);
 }
 
 export const findAscendingTriangle = (ctx: DetectorContext) => enumerateTriangles(ctx, "ascending_triangle", "ascending");

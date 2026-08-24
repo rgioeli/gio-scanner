@@ -1,7 +1,7 @@
 import { providerLabels, runtimeConfig } from "@/lib/config";
 import { loadCollectorState, saveCollectorState, type PersistedCollectorState } from "@/lib/data/shared-store";
 import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
-import { MAX_CANDLE_HISTORY, MARGINPAD_INTERVAL } from "@/lib/timeframes";
+import { MAX_CANDLE_HISTORY, MARGINPAD_INTERVAL, TIMEFRAME_MS } from "@/lib/timeframes";
 import type { Candle, CandleQuery, MarketInstrument, MarketProvider, MarketSnapshot, Timeframe } from "@/lib/types";
 
 type ScreenerRow = { s: string; p: number; chg: number; vol: number; f: number; oi: number };
@@ -26,6 +26,111 @@ const EQUITY_DENYLIST = new Set([
 
 function isDeniedBase(base: string) {
   return EQUITY_DENYLIST.has(base.toUpperCase());
+}
+
+function toFiveMinuteCandle(row: MpCandle): Candle {
+  const close = Number(row.close);
+  const baseVolume = Number(row.vol);
+  return {
+    time: Number(row.time) * 1_000,
+    open: Number(row.open),
+    high: Number(row.high),
+    low: Number(row.low),
+    close,
+    volume: Number.isFinite(baseVolume) && Number.isFinite(close) ? baseVolume * close : 0,
+  };
+}
+
+export function resampleFiveMinuteBars(rows: Candle[], timeframe: Timeframe): Candle[] {
+  const bucket = TIMEFRAME_MS[timeframe];
+  if (bucket <= TIMEFRAME_MS["5m"]) return rows;
+  const grouped = new Map<number, Candle>();
+  for (const row of rows) {
+    const time = Math.floor(row.time / bucket) * bucket;
+    const prev = grouped.get(time);
+    if (!prev) {
+      grouped.set(time, { ...row, time });
+      continue;
+    }
+    prev.high = Math.max(prev.high, row.high);
+    prev.low = Math.min(prev.low, row.low);
+    prev.close = row.close;
+    prev.volume += row.volume;
+  }
+  return [...grouped.values()].sort((a, b) => a.time - b.time);
+}
+
+function paintFormingBar(rows: Candle[], price: number | undefined, timeframe: Timeframe): Candle[] {
+  if (!rows.length || price == null || !Number.isFinite(price) || price <= 0) return rows;
+  const bucket = TIMEFRAME_MS[timeframe];
+  const nowBucket = Math.floor(Date.now() / bucket) * bucket;
+  const next = rows.slice();
+  const last = next[next.length - 1]!;
+  if (last.time >= nowBucket) {
+    next[next.length - 1] = {
+      ...last,
+      high: Math.max(last.high, price),
+      low: Math.min(last.low, price),
+      close: price,
+    };
+    return next;
+  }
+  next.push({
+    time: nowBucket,
+    open: last.close,
+    high: Math.max(last.close, price),
+    low: Math.min(last.close, price),
+    close: price,
+    volume: 0,
+  });
+  return next;
+}
+
+async function fetchKlinePage(base: string, interval: string, end?: number): Promise<Candle[]> {
+  const qs = end != null ? `interval=${encodeURIComponent(interval)}&end=${end}` : `interval=${encodeURIComponent(interval)}`;
+  const response = await fetch(
+    `${runtimeConfig.marginpadRestUrl}/api/v1/klines?symbol=${encodeURIComponent(base)}&${qs}`,
+    { cache: "no-store", headers: { accept: "application/json" } },
+  );
+  if (!response.ok) return [];
+  const payload = (await response.json()) as Envelope<MpCandle[]> | MpCandle[];
+  const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+  return rows.map(toFiveMinuteCandle).sort((a, b) => a.time - b.time);
+}
+
+export async function fetchMarginPadChartCandles(
+  symbol: string,
+  timeframe: Timeframe,
+  query: CandleQuery = {},
+): Promise<Candle[]> {
+  const base = symbol.replace(/USDT$/i, "").toUpperCase();
+  const limit = Math.min(query.limit ?? MAX_CANDLE_HISTORY, MAX_CANDLE_HISTORY);
+  const interval = MARGINPAD_INTERVAL[timeframe];
+  const fetched: Candle[] = [];
+  const persisted = await loadCollectorState();
+  const livePrice =
+    persisted?.snapshot.instruments.find((item) => item.symbol === symbol)?.price ??
+    persisted?.prices.find(([item]) => item === base)?.[1];
+
+  let end = query.before;
+  let pages = 0;
+  const maxPages = 80;
+  while (fetched.length < limit && pages < maxPages) {
+    const page = await fetchKlinePage(base, interval, end);
+    pages += 1;
+    if (!page.length) break;
+    for (const candle of page) {
+      if (!fetched.some((item) => item.time === candle.time)) fetched.push(candle);
+    }
+    fetched.sort((a, b) => a.time - b.time);
+    const nextEnd = page[0]!.time - 1;
+    if (end != null && nextEnd >= end) break;
+    end = nextEnd;
+    if (page.length < 20) break;
+  }
+
+  const series = fetched.sort((a, b) => a.time - b.time).slice(-limit);
+  return query.before ? series : paintFormingBar(series, livePrice, timeframe);
 }
 
 class MarginPadHttpError extends Error {
@@ -133,8 +238,11 @@ export class MarginPadProvider implements MarketProvider {
       return Array.isArray(rows) ? rows : [];
     } catch (error) {
       if (error instanceof MarginPadHttpError && error.status === 404) {
-        this.noKlines.add(base);
-        this.diagnostic(`[MarginPad] No klines for ${base}; keeping price-only row`, true);
+        // Only native 5m 404s mean the symbol has no history. Other intervals are resampled from 5m.
+        if (query.includes("interval=5") && !query.includes("interval=15") && !query.includes("interval=30")) {
+          this.noKlines.add(base);
+          this.diagnostic(`[MarginPad] No klines for ${base}; keeping price-only row`, true);
+        }
         return [];
       }
       throw error;
@@ -597,27 +705,63 @@ export class MarginPadProvider implements MarketProvider {
     };
   }
 
+  private resampleFromFiveMinute(rows: Candle[], timeframe: Timeframe): Candle[] {
+    const bucket = TIMEFRAME_MS[timeframe];
+    if (bucket <= TIMEFRAME_MS["5m"]) return rows;
+    const grouped = new Map<number, Candle>();
+    for (const row of rows) {
+      const time = Math.floor(row.time / bucket) * bucket;
+      const prev = grouped.get(time);
+      if (!prev) {
+        grouped.set(time, { ...row, time });
+        continue;
+      }
+      prev.high = Math.max(prev.high, row.high);
+      prev.low = Math.min(prev.low, row.low);
+      prev.close = row.close;
+      prev.volume += row.volume;
+    }
+    return [...grouped.values()].sort((a, b) => a.time - b.time);
+  }
+
   async getCandles(symbol: string, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
     const base = symbol.replace(/USDT$/i, "").toUpperCase();
-    const limit = Math.min(query.limit ?? 240, MAX_CANDLE_HISTORY);
-    const interval = INTERVAL[timeframe];
-    const merged: Candle[] = [];
-    let end = query.before;
-    while (merged.length < limit) {
-      const qs = end != null ? `interval=${interval}&end=${end}` : `interval=${interval}`;
-      const rows = await this.fetchKlines(base, qs);
-      if (!rows.length) break;
-      const page = rows.map((row) => this.toCandle(row)).sort((a, b) => a.time - b.time);
-      const oldest = page[0]!.time;
-      for (const candle of page) {
-        if (!merged.some((item) => item.time === candle.time)) merged.push(candle);
+    this.noKlines.delete(base);
+    if (!query.before) {
+      try {
+        await this.loadLatestCandles(base);
+      } catch {
+        /* serve whatever history we already have */
       }
-      merged.sort((a, b) => a.time - b.time);
-      const nextEnd = oldest - 1;
-      if (end != null && nextEnd >= end) break;
-      end = nextEnd;
-      if (page.length < 40) break;
     }
-    return merged.slice(-limit);
+    const limit = Math.min(query.limit ?? 240, MAX_CANDLE_HISTORY);
+    const ratio = Math.max(1, Math.round(TIMEFRAME_MS[timeframe] / TIMEFRAME_MS["5m"]));
+    const need = Math.min(MAX_CANDLE_HISTORY, Math.max(limit * ratio, 80));
+    let source = [...(this.candles.get(symbol) ?? [])];
+    if (query.before) source = source.filter((candle) => candle.time < query.before!);
+    const stub = source.length <= 1 && (source[0]?.volume ?? 0) === 0;
+    if (stub || source.length < Math.min(need, 40)) {
+      const fetched: Candle[] = [];
+      let end = query.before;
+      while (fetched.length < need) {
+        const qs = end != null ? `interval=5&end=${end}` : "interval=5";
+        const rows = await this.fetchKlines(base, qs);
+        if (!rows.length) break;
+        const page = rows.map((row) => this.toCandle(row)).sort((a, b) => a.time - b.time);
+        for (const candle of page) {
+          if (!fetched.some((item) => item.time === candle.time)) fetched.push(candle);
+        }
+        fetched.sort((a, b) => a.time - b.time);
+        const oldest = page[0]!.time;
+        const nextEnd = oldest - 1;
+        if (end != null && nextEnd >= end) break;
+        end = nextEnd;
+        if (page.length < 40) break;
+      }
+      if (fetched.length) source = fetched;
+    }
+    const series = this.resampleFromFiveMinute(source, timeframe);
+    if (series.length) return series.slice(-limit);
+    return fetchMarginPadChartCandles(symbol, timeframe, query);
   }
 }

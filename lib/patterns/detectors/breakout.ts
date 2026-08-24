@@ -29,8 +29,8 @@ export function findBreakoutRetest(ctx: DetectorContext): DetectedPattern[] {
     ]);
     if (quality < config.minCandidateQuality) continue;
     const type = bullish ? (retest ? "breakout_retest" : "breakout") : retest ? "breakdown_retest" : "breakdown";
-    const left = pivot(prior[0]!.time, level, bullish ? "high" : "low", from, "level");
-    const right = pivot(last.time, level, bullish ? "high" : "low", end, "break");
+    const left = pivot(prior[0]!.time, level, bullish ? "high" : "low", from, "L");
+    const right = pivot(last.time, level, bullish ? "high" : "low", end, "B");
     const item: DetectedPattern = {
       id: structureId(type, [left, right]),
       symbol,

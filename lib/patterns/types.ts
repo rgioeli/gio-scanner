@@ -48,9 +48,28 @@ export interface ScoreBreakdown {
   note: string;
 }
 
+export type GeometryTone = "structure" | "projection" | "target" | "invalidation" | "breakout";
+
+export interface GeometryLine {
+  from: Pivot;
+  to: Pivot;
+  style: "solid" | "dashed";
+  role: "structure" | "projection" | "confirmation" | "invalidation" | "target";
+  tag?: string;
+  tone?: GeometryTone;
+  arrow?: boolean;
+}
+
+export interface GeometryCaption {
+  time: number;
+  price: number;
+  text: string;
+}
+
 export interface PatternGeometry {
-  lines: { from: Pivot; to: Pivot; style: "solid" | "dashed"; role: "structure" | "projection" | "confirmation" | "invalidation" | "target" }[];
+  lines: GeometryLine[];
   zones: { low: number; high: number; fromTime: number; toTime: number; role: "prz" | "target" | "body"; style: "solid" | "dashed" }[];
+  captions?: GeometryCaption[];
 }
 
 export interface DetectedPattern {
@@ -183,6 +202,9 @@ export interface FindPatternsInput {
   previous?: DetectedPattern[];
   previousPrimaryId?: string | null;
   debugLifecycle?: boolean;
+  viewFrom?: number;
+  viewTo?: number;
+  lastPrice?: number;
 }
 
 export interface FindPatternsResult {

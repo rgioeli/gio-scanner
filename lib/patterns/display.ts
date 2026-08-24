@@ -1,5 +1,6 @@
 import { patternConfig } from "./config";
 import { isPpaiFormation } from "./lifecycle";
+import { isTradeable, tradeScore } from "./trade";
 import type { DetectedPattern } from "./types";
 
 export type DisplayMode = "focus" | "history";
@@ -64,20 +65,25 @@ export function clusterPatterns(items: DetectedPattern[]): DetectedPattern[][] {
   return clusters;
 }
 
-export function displayRelevance(pattern: DetectedPattern, viewportEnd: number, lastPrice: number): number {
+export function displayRelevance(pattern: DetectedPattern, viewportEnd: number, lastPrice: number, viewFrom = 0): number {
+  const traded = tradeScore(pattern, lastPrice, viewFrom, viewportEnd);
+  if (traded > -500) return Math.round(traded);
   const latest = pattern.pivots.filter((p) => p.label !== "D" || pattern.formation === "VALIDATED").at(-1);
   const recencyBars = latest ? Math.max(0, (viewportEnd - latest.time) / 60_000) : 200;
-  const recency = Math.max(0, 40 - recencyBars * 0.35);
+  const recency = Math.max(0, 48 - recencyBars * 0.28);
   const state =
-    pattern.formation === "NEAR_COMPLETION" ? 38 :
-    pattern.formation === "FORMING" || pattern.formation === "CANDIDATE" ? 34 :
-    pattern.confirmation === "AWAITING_CONFIRMATION" ? 30 :
-    pattern.confirmation === "CONFIRMED" ? 18 :
-    pattern.formation === "VALIDATED" ? 12 : 0;
+    pattern.formation === "NEAR_COMPLETION" ? 52 :
+    pattern.formation === "FORMING" ? 46 :
+    pattern.formation === "CANDIDATE" ? 40 :
+    pattern.confirmation === "AWAITING_CONFIRMATION" ? 34 :
+    pattern.confirmation === "APPROACHING" ? 30 :
+    pattern.confirmation === "CONFIRMED" ? 10 :
+    pattern.formation === "VALIDATED" ? 8 : 0;
   const quality = pattern.quality * 0.22;
   const px = lastPrice ? Math.max(0, 14 - (Math.abs((pattern.przLow ?? pattern.confirmationPrice ?? lastPrice) - lastPrice) / lastPrice) * 400) : 0;
-  const stale = !isPpaiFormation(pattern.formation) && recencyBars > 80 ? -18 : 0;
-  return Math.round(recency + state + quality + px + stale);
+  const stale = !isPpaiFormation(pattern.formation) && recencyBars > 80 ? -22 : 0;
+  const coming = isPpaiFormation(pattern.formation) ? 16 : 0;
+  return Math.round(recency + state + quality + px + stale + coming);
 }
 
 export function planDisplay(
@@ -87,28 +93,31 @@ export function planDisplay(
   visibleBars: number,
   viewportEnd: number,
   lastPrice: number,
+  viewFrom = 0,
 ): DisplayPlan {
-  const scored = patterns.map((p) => ({ ...p, displayRelevance: displayRelevance(p, viewportEnd, lastPrice) }));
+  void visibleBars;
+  const tradeable = patterns.filter((p) => isTradeable(p, lastPrice, viewFrom, viewportEnd) || p.id === selectedId);
+  const scored = (mode === "focus" ? tradeable : patterns).map((p) => ({
+    ...p,
+    displayRelevance: displayRelevance(p, viewportEnd, lastPrice, viewFrom),
+  }));
   const clusters = clusterPatterns(scored);
   clusters.sort((a, b) => (b[0]!.displayRelevance ?? 0) - (a[0]!.displayRelevance ?? 0));
-  const zoom: OverlayRender = visibleBars < 48 ? "full" : visibleBars < 140 ? "simple" : "marker";
   const overlays: OverlayItem[] = [];
   const selected = scored.find((p) => p.id === selectedId) ?? null;
   const selectedCluster = clusters.find((c) => c.some((p) => p.id === selectedId)) ?? null;
 
   if (mode === "focus") {
     const top = clusters[0];
-    if (top?.[0]) {
+    const focus = selected ?? top?.[0] ?? null;
+    const focusCluster = selectedCluster ?? top ?? [];
+    if (focus) {
       overlays.push({
-        pattern: top[0],
-        render: zoom === "marker" ? "simple" : "full",
-        showLevels: zoom === "full",
-        cluster: top,
+        pattern: focus,
+        render: "full",
+        showLevels: true,
+        cluster: focusCluster.length ? focusCluster : [focus],
       });
-    }
-    const second = clusters[1]?.[0];
-    if (second && top?.[0] && timeOverlap(top[0], second) < 0.2 && (second.displayRelevance ?? 0) >= (top[0].displayRelevance ?? 0) * 0.92) {
-      overlays.push({ pattern: second, render: "simple", showLevels: false, cluster: clusters[1]! });
     }
     for (const group of clusters) {
       const head = group[0]!;

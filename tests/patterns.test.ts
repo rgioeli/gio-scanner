@@ -73,6 +73,22 @@ describe("flags", () => {
     expect(["CANDIDATE", "FORMING", "NEAR_COMPLETION", "VALIDATED"]).toContain(flag!.formation);
   });
 
+  it("keeps impulse + pause + breakout as a bull flag, not a generic breakout retest", () => {
+    const rows = [
+      ...trend(0, 28, 100, 1.4, true),
+      ...trend(28 * 60_000, 10, 139, 0.22, false),
+      ...trend(38 * 60_000, 4, 136.8, 1.15, true),
+      candle(42 * 60_000, 141.4, 141.8, 137.4, 137.9),
+      candle(43 * 60_000, 137.9, 138.6, 137.0, 137.5),
+    ];
+    const flag = findBullFlag(ctxCandles(rows));
+    expect((Array.isArray(flag) ? flag[0] : flag)?.type).toBe("bull_flag");
+    const result = findPatterns({ symbol: "BTCUSDT", timeframe: "15m", candles: rows });
+    expect(result.patterns.some((p) => p.type === "bull_flag")).toBe(true);
+    expect(result.primary?.type).toBe("bull_flag");
+    expect(result.patterns.some((p) => p.type === "breakout_retest" || p.type === "breakout")).toBe(false);
+  });
+
   it("anchors a flag to its pole and consolidation, not the last viewport bar", () => {
     const rows = [...trend(0, 28, 100, 1.4, true), ...trend(28 * 60_000, 14, 139, 0.25, false), ...trend(42 * 60_000, 40, 135, 0.05, true)];
     const found = findBullFlag(ctxCandles(rows));
@@ -100,8 +116,7 @@ describe("flags", () => {
 });
 
 describe("hysteresis", () => {
-  it("does not flicker primary when scores are close", () => {
-    const mk = (id: string, quality: number): DetectedPattern => ({
+  const mk = (id: string, quality: number): DetectedPattern => ({
       id,
       symbol: "X",
       timeframe: "15m",
@@ -139,10 +154,21 @@ describe("hysteresis", () => {
       detectedAt: 1,
       events: [],
     });
+
+  it("does not flicker primary when scores are close", () => {
     const first = selectPrimary([mk("a", 80), mk("b", 81)], "a");
     expect(first?.id).toBe("a");
+    const held = selectPrimary([mk("a", 84), mk("b", 88)], "a");
+    expect(held?.id).toBe("a");
     const switched = selectPrimary([mk("a", 80), mk("b", 95)], "a");
     expect(switched?.id).toBe("b");
+  });
+
+  it("prefers a still-forming setup over an old confirmed print when the viewport is current", () => {
+    const forming = mk("form", 72);
+    const old = { ...mk("old", 90), formation: "VALIDATED" as const, confirmation: "CONFIRMED" as const, startTime: 1, endTime: 2 };
+    const pick = selectPrimary([old, forming], null, { lastPrice: 110, viewFrom: 1, viewTo: 2 });
+    expect(pick?.id).toBe("form");
   });
 });
 

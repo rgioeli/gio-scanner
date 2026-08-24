@@ -33,6 +33,13 @@ export function patternTheme(pattern: DetectedPattern): { stroke: string; fill: 
 }
 
 export function chartLabel(pattern: DetectedPattern): string {
-  if (pattern.confirmation === "CONFIRMED") return `${pattern.type.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())} (Breakout)`;
-  return pattern.type.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const name = pattern.type.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  if (pattern.formation === "CANDIDATE" || pattern.formation === "FORMING" || pattern.formation === "NEAR_COMPLETION") {
+    return `${name} · Currently forming`;
+  }
+  if (pattern.confirmation === "AWAITING_CONFIRMATION" || pattern.confirmation === "APPROACHING") {
+    return `${name} · Awaiting breakout`;
+  }
+  if (pattern.confirmation === "CONFIRMED") return `${name} · In play`;
+  return name;
 }
