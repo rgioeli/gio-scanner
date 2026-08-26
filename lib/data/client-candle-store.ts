@@ -56,20 +56,23 @@ async function fetchSeries(symbol: string, timeframe: Timeframe, limit: number, 
 export async function ensureClientCandles(symbol: string, timeframe: Timeframe, limit = MAX_CANDLE_HISTORY): Promise<Candle[]> {
   const id = key(symbol, timeframe);
   const cached = readClientCandles(symbol, timeframe);
-  if (cached.length >= 48) {
+  const need = Math.min(limit, MAX_CANDLE_HISTORY);
+  // Only treat cache as sufficient when it already covers the requested window.
+  if (cached.length >= need) {
     void refreshClientTail(symbol, timeframe);
-    return cached.slice(-limit);
+    return cached.slice(-need);
   }
   const pending = inflight.get(id);
-  if (pending) return pending.then((rows) => rows.slice(-limit));
-  const task = fetchSeries(symbol, timeframe, MAX_CANDLE_HISTORY).then((rows) => {
+  if (pending) return pending.then((rows) => rows.slice(-need));
+  const task = fetchSeries(symbol, timeframe, Math.max(need, 300)).then((rows) => {
     if (!rows.length) return cached;
-    return mergeClientCandles(symbol, timeframe, rows, cached.length ? "tail" : "replace");
+    if (!cached.length) return writeClientCandles(symbol, timeframe, rows);
+    return mergeClientCandles(symbol, timeframe, rows, rows.length >= cached.length ? "replace" : "tail");
   });
   inflight.set(id, task);
   try {
     const rows = await task;
-    return rows.slice(-limit);
+    return rows.slice(-need);
   } finally {
     inflight.delete(id);
   }
@@ -87,10 +90,10 @@ export async function prependClientHistory(symbol: string, timeframe: Timeframe,
   return mergeClientCandles(symbol, timeframe, rows, "prepend");
 }
 
-export function prefetchClientTimeframes(symbol: string, current: Timeframe) {
+export function prefetchClientTimeframes(symbol: string, current: Timeframe, limit = MAX_CANDLE_HISTORY) {
   for (const tf of ALL_TIMEFRAMES) {
     if (tf === current) continue;
-    if (readClientCandles(symbol, tf).length >= 48) continue;
-    void ensureClientCandles(symbol, tf);
+    if (readClientCandles(symbol, tf).length >= limit) continue;
+    void ensureClientCandles(symbol, tf, limit);
   }
 }

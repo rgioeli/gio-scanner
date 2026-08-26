@@ -44,8 +44,8 @@ function event(partial: Partial<MaCrossEvent> & Pick<MaCrossEvent, "id" | "direc
 
 describe("MA Strategy engine", () => {
   it("A bullish 21/100 cross is confirmed on closed bars", () => {
-    const base = ramp(220, 100, 0);
-    for (let i = 180; i < 220; i++) base[i] = 100 + (i - 180) * 1.4;
+    const base = ramp(280, 100, 0);
+    for (let i = 180; i < 280; i++) base[i] = 100 + (i - 180) * 0.55;
     const candles = seriesFromCloses(base);
     const result = evaluateMaStrategy({ symbol: "TESTUSDT", timeframe: "15m", candles });
     expect(result.ready).toBe(true);
@@ -55,8 +55,8 @@ describe("MA Strategy engine", () => {
   });
 
   it("B bullish 50/100 cross is detected", () => {
-    const base = ramp(240, 100, 0);
-    for (let i = 140; i < 240; i++) base[i] = 100 + (i - 140) * 0.55;
+    const base = ramp(280, 100, 0);
+    for (let i = 140; i < 280; i++) base[i] = 100 + (i - 140) * 0.4;
     const result = evaluateMaStrategy({ symbol: "TESTUSDT", timeframe: "15m", candles: seriesFromCloses(base) });
     const pair = result.relationships.find((r) => r.id === "50/100");
     expect(pair?.relationship).toBe("ABOVE");
@@ -93,15 +93,16 @@ describe("MA Strategy engine", () => {
   });
 
   it("forming candle temporary cross does not confirm", () => {
-    const closes = ramp(220, 100, 0);
-    for (let i = 190; i < 220; i++) closes[i] = 99.5;
+    const closes = ramp(280, 100, 0);
+    for (let i = 250; i < 280; i++) closes[i] = 99.5;
     const closed = seriesFromCloses(closes);
-    const forming = bar(220, 130, 1);
+    const forming = bar(280, 130, 1);
     const result = evaluateMaStrategy({
       symbol: "TESTUSDT",
       timeframe: "5m",
       candles: [...closed, forming],
     });
+    expect(result.ready).toBe(true);
     expect(result.crossEvents.filter((e) => e.status === "POTENTIAL").every((e) => e.status === "POTENTIAL")).toBe(true);
   });
 

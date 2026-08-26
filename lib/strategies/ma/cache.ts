@@ -1,4 +1,5 @@
 import type { Timeframe } from "@/lib/types";
+import { MA_LOADING_CACHE_TTL_MS } from "./config";
 import type { MaCoinSummary, MaStrategyResult } from "./types";
 
 type DetailEntry = { result: MaStrategyResult; updatedAt: number; candleFingerprint: string };
@@ -22,15 +23,30 @@ export function getCachedMaResult(symbol: string, timeframe: Timeframe, fingerpr
   const hit = detailCache.get(detailKey(symbol, timeframe));
   if (!hit) return null;
   if (hit.candleFingerprint !== fingerprint) return null;
+  // Not-ready evaluations must not stick forever while history is still loading.
+  if (!hit.result.ready && Date.now() - hit.updatedAt > MA_LOADING_CACHE_TTL_MS) {
+    detailCache.delete(detailKey(symbol, timeframe));
+    return null;
+  }
   return hit.result;
 }
 
 export function setCachedMaResult(symbol: string, timeframe: Timeframe, fingerprint: string, result: MaStrategyResult) {
+  // Skip caching terminal provider failures briefly via TTL; still store for short dedupe.
   detailCache.set(detailKey(symbol, timeframe), { result, updatedAt: Date.now(), candleFingerprint: fingerprint });
 }
 
 export function getCachedMaSummary(symbol: string): MaCoinSummary | null {
-  return summaryCache.get(symbol.toUpperCase())?.summary ?? null;
+  const hit = summaryCache.get(symbol.toUpperCase());
+  if (!hit) return null;
+  const anyLoading = Object.values(hit.summary.timeframeStates).some(
+    (tf) => tf?.readiness && tf.readiness !== "READY",
+  );
+  if (anyLoading && Date.now() - hit.updatedAt > MA_LOADING_CACHE_TTL_MS) {
+    summaryCache.delete(symbol.toUpperCase());
+    return null;
+  }
+  return hit.summary;
 }
 
 export function setCachedMaSummary(symbol: string, summary: MaCoinSummary) {

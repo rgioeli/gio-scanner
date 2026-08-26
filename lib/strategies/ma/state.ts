@@ -305,7 +305,7 @@ export function stateLabel(state: MaStrategyState): string {
     case "MIXED":
       return "Mixed";
     case "INSUFFICIENT_DATA":
-      return "Collecting";
+      return "Loading";
     default:
       return "Neutral";
   }

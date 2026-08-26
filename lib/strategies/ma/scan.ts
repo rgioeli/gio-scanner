@@ -1,40 +1,47 @@
 import { getCachedChartCandles } from "@/lib/data/chart-candle-cache";
 import { getCollector, peekCollector } from "@/lib/data/collector";
 import { ALL_TIMEFRAMES } from "@/lib/timeframes";
-import type { Timeframe } from "@/lib/types";
-import {
-  MA_HISTORY_BARS,
-  buildCoinSummary,
-  candleFingerprint,
-  evaluateMaStrategy,
-  filterSummaries,
-  getCachedMaResult,
-  getCachedMaSummary,
-  setCachedMaResult,
-  setCachedMaSummary,
-  type MaCoinSummary,
-  type MaScanFilter,
-  type MaStrategyResult,
-} from "@/lib/strategies/ma";
+import type { Candle, Timeframe } from "@/lib/types";
+import { MA_HISTORY_BARS, MA_REQUIRED_CLOSED_BARS } from "./config";
+import { candleFingerprint, getCachedMaResult, getCachedMaSummary, setCachedMaResult, setCachedMaSummary } from "./cache";
+import { evaluateMaStrategy } from "./evaluate";
+import { countClosedCandles } from "./readiness";
+import { buildCoinSummary, filterSummaries } from "./summary";
+import type { MaCoinSummary, MaScanFilter, MaStrategyResult } from "./types";
 
-async function loadCandles(symbol: string, timeframe: Timeframe) {
-  let candles = await getCachedChartCandles(symbol, timeframe, { limit: MA_HISTORY_BARS });
-  if (candles.length < 200) {
-    const collector = peekCollector() ?? (await getCollector().catch(() => undefined));
-    if (collector) {
-      const fromCollector = await collector.getCandles(symbol, timeframe, { limit: MA_HISTORY_BARS });
-      if (fromCollector.length > candles.length) candles = fromCollector;
+async function loadCandles(
+  symbol: string,
+  timeframe: Timeframe,
+): Promise<{ candles: Candle[]; providerError: boolean }> {
+  try {
+    let candles = await getCachedChartCandles(symbol, timeframe, { limit: MA_HISTORY_BARS });
+    if (countClosedCandles(candles) < MA_REQUIRED_CLOSED_BARS) {
+      const collector = peekCollector() ?? (await getCollector().catch(() => undefined));
+      if (collector) {
+        const fromCollector = await collector.getCandles(symbol, timeframe, { limit: MA_HISTORY_BARS });
+        if (fromCollector.length > candles.length) candles = fromCollector;
+      }
     }
+    return { candles, providerError: false };
+  } catch {
+    return { candles: [], providerError: true };
   }
-  return candles;
 }
 
 export async function evaluateSymbolTimeframe(symbol: string, timeframe: Timeframe): Promise<MaStrategyResult> {
-  const candles = await loadCandles(symbol, timeframe);
+  const { candles, providerError } = await loadCandles(symbol, timeframe);
   const fp = candleFingerprint(candles);
   const cached = getCachedMaResult(symbol, timeframe, fp);
   if (cached) return cached;
-  const result = evaluateMaStrategy({ symbol, timeframe, candles });
+
+  // Historical fetch already completed here. Empty → provider error; short → insufficient.
+  const result = evaluateMaStrategy({
+    symbol,
+    timeframe,
+    candles,
+    providerError: providerError || candles.length === 0,
+    loading: false,
+  });
   setCachedMaResult(symbol, timeframe, fp, result);
   return result;
 }
@@ -62,7 +69,6 @@ export async function scanMaStrategyUniverse(options?: {
   const summaries: MaCoinSummary[] = [];
   const bySymbol = new Map<string, MaStrategyResult[]>();
 
-  // Bound concurrency to keep MarginPad happy
   const queue = [...symbols];
   const workers = Array.from({ length: Math.min(4, queue.length || 1) }, async () => {
     while (queue.length) {
@@ -81,10 +87,7 @@ export async function scanMaStrategyUniverse(options?: {
   await Promise.all(workers);
 
   const filter = options?.filter ?? "any";
-  const filtered =
-    filter === "any"
-      ? summaries
-      : filterSummaries(summaries, filter, bySymbol);
+  const filtered = filter === "any" ? summaries : filterSummaries(summaries, filter, bySymbol);
 
   filtered.sort((a, b) => b.priority - a.priority || a.symbol.localeCompare(b.symbol));
   return { summaries: filtered, updatedAt: Date.now(), count: filtered.length };
@@ -93,7 +96,7 @@ export async function scanMaStrategyUniverse(options?: {
 export async function getMaSymbolDetail(symbol: string, timeframe: Timeframe) {
   const results = await evaluateSymbolAllTimeframes(symbol);
   const selected = results.find((r) => r.timeframe === timeframe) ?? (await evaluateSymbolTimeframe(symbol, timeframe));
-  const candles = await loadCandles(symbol, timeframe);
+  const { candles } = await loadCandles(symbol, timeframe);
   return { results, selected, candles, summary: buildCoinSummary(symbol, results) };
 }
 

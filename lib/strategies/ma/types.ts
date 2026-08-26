@@ -1,5 +1,5 @@
 import type { Timeframe } from "@/lib/types";
-import type { RecencyBand } from "./config";
+import type { MaHistoryReadiness, RecencyBand } from "./config";
 
 export type MaType = "SMA" | "EMA";
 
@@ -82,6 +82,10 @@ export interface MaStrategyResult {
   timeframe: Timeframe;
   maType: MaType;
   ready: boolean;
+  readiness: MaHistoryReadiness;
+  requiredClosedBars: number;
+  availableClosedBars: number;
+  lastClosedTimestamp: number | null;
   reason?: string;
   price: number | null;
   atr: number | null;
@@ -126,7 +130,17 @@ export interface MaCoinSummary {
   eventAge: number | null;
   priority: number;
   timeframeStates: Partial<
-    Record<Timeframe, { state: MaStrategyState; label: string; direction: "bullish" | "bearish" | "neutral" }>
+    Record<
+      Timeframe,
+      {
+        state: MaStrategyState;
+        label: string;
+        direction: "bullish" | "bearish" | "neutral";
+        readiness?: MaHistoryReadiness;
+        requiredClosedBars?: number;
+        availableClosedBars?: number;
+      }
+    >
   >;
 }
 

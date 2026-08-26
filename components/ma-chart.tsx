@@ -9,7 +9,8 @@ import {
 } from "lightweight-charts";
 import type { Candle } from "@/lib/types";
 import { maOverlaySeries } from "@/lib/strategies/ma/evaluate";
-import type { MaCrossEvent, MaStrategyResult } from "@/lib/strategies/ma/types";
+import type { MaStrategyResult } from "@/lib/strategies/ma/types";
+import type { MaBounceResult } from "@/lib/strategies/ma-bounce/types";
 
 const MA_COLORS = {
   ma21: "#38bdf8",
@@ -48,10 +49,12 @@ export function MaChart({
   seriesKey,
   candles,
   result,
+  bounce = null,
 }: {
   seriesKey: string;
   candles: Candle[];
   result: MaStrategyResult | null;
+  bounce?: MaBounceResult | null;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -61,6 +64,8 @@ export function MaChart({
     ma50: null,
     ma100: null,
     ma200: null,
+    zoneHigh: null,
+    zoneLow: null,
   });
   const fittedKey = useRef<string | null>(null);
   const prevFirstTime = useRef<number | null>(null);
@@ -95,6 +100,18 @@ export function MaChart({
     lines.current.ma50 = instance.addLineSeries({ color: MA_COLORS.ma50, lineWidth: 2, title: "MA50" });
     lines.current.ma100 = instance.addLineSeries({ color: MA_COLORS.ma100, lineWidth: 2, title: "MA100" });
     lines.current.ma200 = instance.addLineSeries({ color: MA_COLORS.ma200, lineWidth: 2, title: "MA200" });
+    lines.current.zoneHigh = instance.addLineSeries({
+      color: "rgba(56, 189, 248, 0.55)",
+      lineWidth: 1,
+      lineStyle: 2,
+      title: "Zone high",
+    });
+    lines.current.zoneLow = instance.addLineSeries({
+      color: "rgba(56, 189, 248, 0.55)",
+      lineWidth: 1,
+      lineStyle: 2,
+      title: "Zone low",
+    });
     chart.current = instance;
     fittedKey.current = null;
     prevFirstTime.current = null;
@@ -112,25 +129,53 @@ export function MaChart({
   }, []);
 
   const markers = useMemo(() => {
-    if (!result) return [];
-    const recent = result.crossEvents.filter(
-      (e) => e.status === "CONFIRMED" && (e.recency === "JUST_CROSSED" || e.recency === "RECENT") && e.id !== "21/50",
-    );
-    return recent
-      .map((e: MaCrossEvent) => {
+    const out: {
+      time: UTCTimestamp;
+      position: "belowBar" | "aboveBar";
+      color: string;
+      shape: "arrowUp" | "arrowDown" | "circle";
+      text: string;
+    }[] = [];
+
+    if (result) {
+      const recent = result.crossEvents.filter(
+        (e) => e.status === "CONFIRMED" && (e.recency === "JUST_CROSSED" || e.recency === "RECENT") && e.id !== "21/50",
+      );
+      for (const e of recent) {
         const bar = candles.find((c) => c.time === e.timestamp) ?? candles[e.index];
-        if (!bar) return null;
+        if (!bar) continue;
         const bull = e.direction === "BULLISH";
-        return {
+        out.push({
           time: Math.floor(bar.time / 1000) as UTCTimestamp,
-          position: bull ? ("belowBar" as const) : ("aboveBar" as const),
+          position: bull ? "belowBar" : "aboveBar",
           color: bull ? "#4ade80" : "#fb7185",
-          shape: bull ? ("arrowUp" as const) : ("arrowDown" as const),
+          shape: bull ? "arrowUp" : "arrowDown",
           text: `${e.id.replace("/", "×")} ${bull ? "↑" : "↓"}`,
-        };
-      })
-      .filter(Boolean);
-  }, [candles, result]);
+        });
+      }
+    }
+
+    if (bounce?.zone && bounce.touchTimestamp != null) {
+      out.push({
+        time: Math.floor(bounce.touchTimestamp / 1000) as UTCTimestamp,
+        position: bounce.direction === "long" ? "belowBar" : "aboveBar",
+        color: "#fbbf24",
+        shape: "circle",
+        text: "Touch",
+      });
+    }
+    if (bounce?.zone && bounce.confirmTimestamp != null) {
+      const long = bounce.direction === "long";
+      out.push({
+        time: Math.floor(bounce.confirmTimestamp / 1000) as UTCTimestamp,
+        position: long ? "belowBar" : "aboveBar",
+        color: long ? "#22c55e" : "#f43f5e",
+        shape: long ? "arrowUp" : "arrowDown",
+        text: bounce.setupType === "RECLAIM" ? "Reclaim" : "Bounce Confirmed",
+      });
+    }
+    return out;
+  }, [candles, result, bounce]);
 
   useEffect(() => {
     if (!candleSeries.current || !candles.length) return;
@@ -153,6 +198,22 @@ export function MaChart({
     const ma100 = toLine(overlay.ma100, overlay.times);
     const ma200 = toLine(overlay.ma200, overlay.times);
 
+    const zoneBand = (): { high: LinePoint[]; low: LinePoint[] } => {
+      if (!bounce?.zone || bounce.touchTimestamp == null) return { high: [], low: [] };
+      const startMs = bounce.touchTimestamp - 8 * 60_000;
+      const endMs = (bounce.confirmTimestamp ?? bounce.touchTimestamp) + 8 * 60_000;
+      const high: LinePoint[] = [];
+      const low: LinePoint[] = [];
+      for (const c of candles) {
+        if (c.time < startMs || c.time > endMs) continue;
+        const t = Math.floor(c.time / 1000) as UTCTimestamp;
+        high.push({ time: t, value: bounce.zone.zoneHigh });
+        low.push({ time: t, value: bounce.zone.zoneLow });
+      }
+      return { high, low };
+    };
+    const band = zoneBand();
+
     // Live tick on the same bar window: update in place, never re-anchor viewport.
     if (sameWindow) {
       candleSeries.current.update(last);
@@ -164,6 +225,8 @@ export function MaChart({
       if (p50) lines.current.ma50?.update(p50);
       if (p100) lines.current.ma100?.update(p100);
       if (p200) lines.current.ma200?.update(p200);
+      lines.current.zoneHigh?.setData(band.high);
+      lines.current.zoneLow?.setData(band.low);
       candleSeries.current.setMarkers(markers as never);
       return;
     }
@@ -178,13 +241,14 @@ export function MaChart({
     lines.current.ma50?.setData(ma50);
     lines.current.ma100?.setData(ma100);
     lines.current.ma200?.setData(ma200);
+    lines.current.zoneHigh?.setData(band.high);
+    lines.current.zoneLow?.setData(band.low);
     candleSeries.current.setMarkers(markers as never);
 
     if (isNewSeries || wasEmpty) {
       fittedKey.current = seriesKey;
       scale?.fitContent();
     } else if (logical && extra > 0) {
-      // Keep the same bars in view when older history is prepended.
       scale?.setVisibleLogicalRange({ from: logical.from + extra, to: logical.to + extra });
     } else if (logical) {
       scale?.setVisibleLogicalRange(logical);
@@ -192,7 +256,7 @@ export function MaChart({
 
     prevFirstTime.current = firstTime;
     prevCount.current = bars.length;
-  }, [candles, markers, seriesKey]);
+  }, [candles, markers, seriesKey, bounce]);
 
   return (
     <div className="ma-chart-wrap">
@@ -201,6 +265,7 @@ export function MaChart({
         <span style={{ color: MA_COLORS.ma50 }}>MA50</span>
         <span style={{ color: MA_COLORS.ma100 }}>MA100</span>
         <span style={{ color: MA_COLORS.ma200 }}>MA200</span>
+        {bounce?.zone ? <span style={{ color: "rgba(56,189,248,0.9)" }}>{bounce.zone.label}</span> : null}
       </div>
       <div ref={host} className="ma-chart-host" />
     </div>

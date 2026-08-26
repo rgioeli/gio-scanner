@@ -25,6 +25,7 @@ import type {
 } from "@/lib/types";
 import type { MaCoinSummary, MaScanFilter } from "@/lib/strategies/ma/types";
 import { stateTone } from "@/lib/strategies/ma/state";
+import type { MaBounceSummary } from "@/lib/strategies/ma-bounce/types";
 
 const MA_FILTERS: { id: MaScanFilter | "off"; label: string }[] = [
   { id: "off", label: "All" },
@@ -204,6 +205,7 @@ export function ScannerDashboard() {
   const [filter, setFilter] = useState("All");
   const [maFilter, setMaFilter] = useState<MaScanFilter | "off">("off");
   const [maBySymbol, setMaBySymbol] = useState<Record<string, MaCoinSummary>>({});
+  const [bounceBySymbol, setBounceBySymbol] = useState<Record<string, MaBounceSummary>>({});
   const [minimumVolume, setMinimumVolume] = useState(0);
   const [eventState, setEventState] = useState<"connecting" | "connected" | "failed">("connecting");
   useEffect(() => {
@@ -299,6 +301,27 @@ export function ScannerDashboard() {
     };
   }, [maFilter]);
 
+  useEffect(() => {
+    let active = true;
+    const pullBounce = () => {
+      fetch("/api/ma-bounce/scan")
+        .then((r) => r.json())
+        .then((data: { summaries?: MaBounceSummary[] }) => {
+          if (!active || !Array.isArray(data.summaries)) return;
+          const next: Record<string, MaBounceSummary> = {};
+          for (const row of data.summaries) next[row.symbol] = row;
+          setBounceBySymbol(next);
+        })
+        .catch(() => undefined);
+    };
+    pullBounce();
+    const timer = window.setInterval(pullBounce, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const rows = useMemo(
     () => {
       const list = (snapshot?.instruments ?? []).filter((item) => {
@@ -334,10 +357,14 @@ export function ScannerDashboard() {
         if (maFilter === "perfect_stack") return ma.state.includes("PERFECT_");
         return true;
       });
-      if (maFilter === "off") return list;
+      if (maFilter === "off") {
+        return [...list].sort(
+          (a, b) => (bounceBySymbol[b.symbol]?.priority ?? 0) - (bounceBySymbol[a.symbol]?.priority ?? 0),
+        );
+      }
       return [...list].sort((a, b) => (maBySymbol[b.symbol]?.priority ?? 0) - (maBySymbol[a.symbol]?.priority ?? 0));
     },
-    [snapshot, query, filter, minimumVolume, maFilter, maBySymbol],
+    [snapshot, query, filter, minimumVolume, maFilter, maBySymbol, bounceBySymbol],
   );
   const unavailable =
     snapshot?.status === "unavailable" || eventState === "failed";
@@ -530,6 +557,12 @@ export function ScannerDashboard() {
                       help="Strongest current moving-average strategy event across timeframes. Click to open the MA Strategy page."
                     />
                   </th>
+                  <th>
+                    <MetricLabel
+                      label="1m Entry"
+                      help="Fresh 1-minute MA bounce or reclaim with higher-timeframe context. Click to open the 1m MA Strategy chart."
+                    />
+                  </th>
                   <th aria-label="Open details" />
                 </tr>
               </thead>
@@ -539,9 +572,13 @@ export function ScannerDashboard() {
                     key={item.symbol}
                     item={item}
                     ma={maBySymbol[item.symbol]}
+                    bounce={bounceBySymbol[item.symbol]}
                     onOpen={() => router.push(`/coin/${item.symbol}`)}
                     onOpenMa={(tf) =>
                       router.push(`/ma-strategy?symbol=${item.symbol}&tf=${tf ?? "15m"}`)
+                    }
+                    onOpenBounce={() =>
+                      router.push(`/ma-strategy?symbol=${item.symbol}&tf=1m`)
                     }
                   />
                 ))}
@@ -554,9 +591,13 @@ export function ScannerDashboard() {
                 key={item.symbol}
                 item={item}
                 ma={maBySymbol[item.symbol]}
+                bounce={bounceBySymbol[item.symbol]}
                 onOpen={() => router.push(`/coin/${item.symbol}`)}
                 onOpenMa={(tf) =>
                   router.push(`/ma-strategy?symbol=${item.symbol}&tf=${tf ?? "15m"}`)
+                }
+                onOpenBounce={() =>
+                  router.push(`/ma-strategy?symbol=${item.symbol}&tf=1m`)
                 }
               />
             ))}
@@ -600,6 +641,60 @@ function RankEvent({ item }: { item: MarketInstrument }) {
     </span>
   );
 }
+function BounceBadge({
+  bounce,
+  onOpen,
+}: {
+  bounce?: MaBounceSummary;
+  onOpen: () => void;
+}) {
+  const open = (event: MouseEvent | KeyboardEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    onOpen();
+  };
+  if (!bounce || bounce.badgeLabel === "No 1m entry" || bounce.lifecycle === "NONE" || bounce.lifecycle === "WATCHING") {
+    return (
+      <span
+        role="link"
+        tabIndex={0}
+        className="ma-badge bounce-badge none"
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") open(event);
+        }}
+      >
+        No 1m entry
+      </span>
+    );
+  }
+  const tone =
+    bounce.lifecycle === "ARMED"
+      ? "armed"
+      : bounce.lifecycle === "TESTING"
+        ? "testing"
+        : bounce.direction === "long"
+          ? "long"
+          : bounce.direction === "short"
+            ? "short"
+            : "neutral";
+  const prominent = bounce.promoteHome ? "promote" : "soft";
+  return (
+    <span
+      role="link"
+      tabIndex={0}
+      className={`ma-badge bounce-badge tone-${tone} ${prominent}`}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") open(event);
+      }}
+      title={bounce.zoneLabel ?? undefined}
+    >
+      {bounce.badgeLabel}
+    </span>
+  );
+}
+
 function MaBadge({
   ma,
   onOpen,
@@ -645,13 +740,17 @@ function MaBadge({
 function MarketRow({
   item,
   ma,
+  bounce,
   onOpen,
   onOpenMa,
+  onOpenBounce,
 }: {
   item: MarketInstrument;
   ma?: MaCoinSummary;
+  bounce?: MaBounceSummary;
   onOpen: () => void;
   onOpenMa: (tf?: Timeframe | null) => void;
+  onOpenBounce: () => void;
 }) {
   const baseline = item.baselines["5m"];
   return (
@@ -701,6 +800,9 @@ function MarketRow({
         <MaBadge ma={ma} onOpen={onOpenMa} />
       </td>
       <td>
+        <BounceBadge bounce={bounce} onOpen={onOpenBounce} />
+      </td>
+      <td>
         <ChevronRight size={18} className="chevron" />
       </td>
     </tr>
@@ -709,13 +811,17 @@ function MarketRow({
 function MarketCard({
   item,
   ma,
+  bounce,
   onOpen,
   onOpenMa,
+  onOpenBounce,
 }: {
   item: MarketInstrument;
   ma?: MaCoinSummary;
+  bounce?: MaBounceSummary;
   onOpen: () => void;
   onOpenMa: (tf?: Timeframe | null) => void;
+  onOpenBounce: () => void;
 }) {
   return (
     <button className="market-card" onClick={onOpen}>
@@ -731,8 +837,9 @@ function MarketCard({
         <strong>{formatMoney(item.price, false)}</strong>
         <Change value={item.priceChanges["5m"]} />
       </div>
-      <div style={{ marginTop: 10 }}>
+      <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
         <MaBadge ma={ma} onOpen={onOpenMa} />
+        <BounceBadge bounce={bounce} onOpen={onOpenBounce} />
       </div>
       <div className="card-grid">
         <span>

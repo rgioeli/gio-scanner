@@ -126,9 +126,18 @@ export function strongestEventForResult(result: MaStrategyResult): NonNullable<M
     };
   }
 
+  if (state === "INSUFFICIENT_DATA") {
+    return {
+      kind: "NEUTRAL",
+      label: result.reason ?? "Loading MA history",
+      direction: "neutral",
+      priority: MA_EVENT_PRIORITY.NEUTRAL,
+    };
+  }
+
   return {
     kind: "NEUTRAL",
-    label: state === "INSUFFICIENT_DATA" ? "Collecting" : "No Setup",
+    label: "No Setup",
     direction: "neutral",
     priority: MA_EVENT_PRIORITY.NEUTRAL,
   };
@@ -140,7 +149,10 @@ export function rankScore(priority: number, timeframe: Timeframe, eventAge: numb
 }
 
 export function compactBadge(label: string, timeframe: Timeframe, direction: "bullish" | "bearish" | "neutral"): string {
-  if (label === "No Setup" || label === "Collecting") return label === "Collecting" ? "Collecting" : "No Setup";
+  if (label === "No Setup") return "No Setup";
+  if (/Loading MA history|MA200 unavailable|Provider error|Stale candle|Collecting/i.test(label)) {
+    return label.startsWith("Loading") ? label : label;
+  }
   const arrow = direction === "bullish" ? "↑" : direction === "bearish" ? "↓" : "◌";
   return `${arrow} ${timeframe} ${label}`
     .toUpperCase()

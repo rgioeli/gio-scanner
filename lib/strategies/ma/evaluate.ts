@@ -1,10 +1,11 @@
 import { atr } from "@/lib/patterns/geometry";
 import { splitForming } from "@/lib/patterns/sanitize";
 import type { Candle, Timeframe } from "@/lib/types";
-import { ALL_CROSS_PAIRS, MA_HISTORY_BARS, MA_TYPE } from "./config";
+import { ALL_CROSS_PAIRS, MA_HISTORY_BARS, MA_REQUIRED_CLOSED_BARS, MA_TYPE, type MaHistoryReadiness } from "./config";
 import { closesFromCandles, currentMaValues, maSeries, maSlope, maSlopePct, periodValue } from "./calculate";
 import { classifyRecency, detectPotentialCross, findLastConfirmedCross, pairId, toCrossEvent } from "./crosses";
 import { distanceMetrics, isApproachingCross } from "./proximity";
+import { maHistoryStatus, readinessDisplayLabel } from "./readiness";
 import { strongestEventForResult } from "./score";
 import { classifyMaStrategy } from "./state";
 import type { MaPairSnapshot, MaRelationship, MaStrategyResult, MaValues } from "./types";
@@ -42,18 +43,32 @@ function buildConditions(values: MaValues, rels: MaPairSnapshot[], side: "bullis
   };
 }
 
-function emptyResult(symbol: string, timeframe: Timeframe, closedBars: number, price: number | null, timestamp: number, reason: string): MaStrategyResult {
+function emptyResult(
+  symbol: string,
+  timeframe: Timeframe,
+  closedBars: number,
+  price: number | null,
+  timestamp: number,
+  lastClosedTimestamp: number | null,
+  readiness: MaHistoryReadiness,
+  reason: string,
+): MaStrategyResult {
   const classified = classifyMaStrategy({
     ready: false,
     values: { ma21: null, ma50: null, ma100: null, ma200: null },
     price,
     crossEvents: [],
   });
+  const label = readinessDisplayLabel(readiness, closedBars, MA_REQUIRED_CLOSED_BARS);
   return {
     symbol,
     timeframe,
     maType: MA_TYPE,
     ready: false,
+    readiness,
+    requiredClosedBars: MA_REQUIRED_CLOSED_BARS,
+    availableClosedBars: closedBars,
+    lastClosedTimestamp,
     reason,
     price,
     atr: null,
@@ -76,7 +91,7 @@ function emptyResult(symbol: string, timeframe: Timeframe, closedBars: number, p
     alignmentCount: 0,
     perfectBullishStack: false,
     perfectBearishStack: false,
-    strongestCurrentEvent: { kind: "NEUTRAL", label: "Collecting", direction: "neutral", priority: 0 },
+    strongestCurrentEvent: { kind: readiness, label, direction: "neutral", priority: 0 },
     timestamp,
   };
 }
@@ -85,21 +100,30 @@ export function evaluateMaStrategy(input: {
   symbol: string;
   timeframe: Timeframe;
   candles: Candle[];
+  providerError?: boolean;
+  loading?: boolean;
 }): MaStrategyResult {
   const { symbol, timeframe } = input;
   const { closed, forming } = splitForming(input.candles);
   const closedSeries = closed.slice(-MA_HISTORY_BARS);
   const liveSeries = (forming ? [...closedSeries, forming] : closedSeries).slice(-MA_HISTORY_BARS);
   const timestamp = liveSeries.at(-1)?.time ?? Date.now();
+  const lastClosedTimestamp = closedSeries.at(-1)?.time ?? null;
+  const history = maHistoryStatus(input.candles, {
+    providerError: input.providerError,
+    loading: input.loading,
+  });
 
-  if (closedSeries.length < 200) {
+  if (!history.ready) {
     return emptyResult(
       symbol,
       timeframe,
-      closedSeries.length,
+      history.availableClosedBars,
       liveSeries.at(-1)?.close ?? null,
       timestamp,
-      closedSeries.length ? "Insufficient data for 200 MA" : "Collecting MA history",
+      lastClosedTimestamp,
+      history.readiness,
+      history.reason ?? readinessDisplayLabel(history.readiness, history.availableClosedBars, history.requiredClosedBars),
     );
   }
 
@@ -240,6 +264,10 @@ export function evaluateMaStrategy(input: {
     timeframe,
     maType: MA_TYPE,
     ready: true,
+    readiness: "READY",
+    requiredClosedBars: MA_REQUIRED_CLOSED_BARS,
+    availableClosedBars: closedSeries.length,
+    lastClosedTimestamp,
     price,
     atr: vol,
     closedBars: closedSeries.length,

@@ -13,8 +13,11 @@ export function buildCoinSummary(symbol: string, results: MaStrategyResult[]): M
     const dir = stateDirection(result.state);
     timeframeStates[result.timeframe] = {
       state: result.state,
-      label: stateLabel(result.state),
+      label: result.ready ? stateLabel(result.state) : (result.strongestCurrentEvent?.label ?? stateLabel(result.state)),
       direction: dir,
+      readiness: result.readiness,
+      requiredClosedBars: result.requiredClosedBars,
+      availableClosedBars: result.availableClosedBars,
     };
     if (!result.ready) continue;
     const age =
@@ -91,9 +94,16 @@ export function mtfDirectionMap(results: MaStrategyResult[]) {
     return {
       timeframe: tf as Timeframe,
       state: hit?.state ?? "INSUFFICIENT_DATA",
-      label: hit ? stateLabel(hit.state) : "Collecting",
+      label: hit
+        ? hit.ready
+          ? stateLabel(hit.state)
+          : (hit.strongestCurrentEvent?.label ?? hit.reason ?? stateLabel(hit.state))
+        : "Loading MA history",
       direction: hit ? stateDirection(hit.state) : ("neutral" as const),
       tone: hit?.state ?? "INSUFFICIENT_DATA",
+      readiness: hit?.readiness,
+      requiredClosedBars: hit?.requiredClosedBars,
+      availableClosedBars: hit?.availableClosedBars,
     };
   });
   const bullish = rows.filter((r) => r.direction === "bullish").length;

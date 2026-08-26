@@ -12,10 +12,14 @@ import {
   readClientCandles,
   refreshClientTail,
 } from "@/lib/data/client-candle-store";
+import { MA_HISTORY_BARS, MA_REQUIRED_CLOSED_BARS } from "@/lib/strategies/ma/config";
 import { evaluateMaStrategy } from "@/lib/strategies/ma/evaluate";
+import { countClosedCandles } from "@/lib/strategies/ma/readiness";
 import { higherTfContext, mtfDirectionMap } from "@/lib/strategies/ma/summary";
 import { longTermLabel, shortTermLabel, stateDirection, stateLabel, stateTone } from "@/lib/strategies/ma/state";
 import type { MaStrategyResult } from "@/lib/strategies/ma/types";
+import { evaluateMaBounce } from "@/lib/strategies/ma-bounce/evaluate";
+import type { MaBounceResult } from "@/lib/strategies/ma-bounce/types";
 import { ALL_TIMEFRAMES } from "@/lib/timeframes";
 import type { Candle, MarketInstrument, MarketSnapshot, Timeframe } from "@/lib/types";
 
@@ -34,7 +38,7 @@ function money(value: number | null) {
 }
 
 function pairStatus(rel: MaStrategyResult["relationships"][number]) {
-  if (rel.relationship === "UNKNOWN") return { mark: "…", text: "Collecting" };
+  if (rel.relationship === "UNKNOWN") return { mark: "…", text: "Loading" };
   if (rel.relationship === "ABOVE") {
     return {
       mark: "✓",
@@ -60,7 +64,7 @@ function pairStatus(rel: MaStrategyResult["relationships"][number]) {
 
 function predictionCopy(result: MaStrategyResult | null): string {
   if (!result) return "Loading…";
-  if (!result.ready) return result.reason ?? "Collecting MA history";
+  if (!result.ready) return result.reason ?? "Loading MA history";
   return stateLabel(result.state);
 }
 
@@ -84,6 +88,7 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [selected, setSelected] = useState<MaStrategyResult | null>(null);
+  const [bounce, setBounce] = useState<MaBounceResult | null>(null);
   const [results, setResults] = useState<MaStrategyResult[]>([]);
   const [directionMap, setDirectionMap] = useState<DirectionMap | null>(null);
   const [context, setContext] = useState<ContextTag>({ tag: "NONE", detail: "" });
@@ -160,19 +165,20 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
     lastEval.current = null;
     setError(null);
     setLoading(true);
+    historyReady.current = false;
 
     const cached = readClientCandles(symbol, timeframe);
-    if (cached.length >= 48) {
-      historyReady.current = true;
+    if (cached.length) {
       setCandles(cached);
       setHydrated(true);
-      setLoading(false);
-    } else {
-      historyReady.current = false;
+      if (countClosedCandles(cached) >= MA_REQUIRED_CLOSED_BARS) {
+        historyReady.current = true;
+        setLoading(false);
+      }
     }
 
     void (async () => {
-      const rows = await ensureClientCandles(symbol, timeframe);
+      const rows = await ensureClientCandles(symbol, timeframe, MA_HISTORY_BARS);
       if (cancelled || epoch !== seriesEpoch.current || candleTf.current !== timeframe) return;
       if (!rows.length) {
         setError("Market data temporarily unavailable");
@@ -180,10 +186,10 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
         return;
       }
       setCandles(rows);
-      historyReady.current = rows.length >= 48;
+      historyReady.current = countClosedCandles(rows) >= MA_REQUIRED_CLOSED_BARS || rows.length >= MA_HISTORY_BARS;
       setHydrated(true);
       setLoading(false);
-      prefetchClientTimeframes(symbol, timeframe);
+      prefetchClientTimeframes(symbol, timeframe, MA_HISTORY_BARS);
     })();
 
     const timer = window.setInterval(() => {
@@ -222,17 +228,50 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
     if (!hydrated || candles.length < 24) return;
     const last = candles[candles.length - 1]!;
     const closedTime = candles.length > 1 ? candles[candles.length - 2]!.time : last.time;
-    const key = `${symbol}:${timeframe}:${seriesEpoch.current}:${closedTime}:${last.high}:${last.low}:${last.close}`;
+    const closedCount = countClosedCandles(candles);
+    const key = `${symbol}:${timeframe}:${seriesEpoch.current}:${candles.length}:${closedCount}:${closedTime}:${last.high}:${last.low}:${last.close}`;
     if (lastEval.current === key) return;
     lastEval.current = key;
-    const result = evaluateMaStrategy({ symbol, timeframe, candles });
+    const result = evaluateMaStrategy({
+      symbol,
+      timeframe,
+      candles,
+      loading: closedCount < MA_REQUIRED_CLOSED_BARS && !historyReady.current,
+      providerError: Boolean(error),
+    });
     setSelected(result);
-  }, [candles, symbol, timeframe, hydrated]);
+  }, [candles, symbol, timeframe, hydrated, error]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+    void (async () => {
+      const c1 = timeframe === "1m" ? candles : await ensureClientCandles(symbol, "1m", MA_HISTORY_BARS);
+      if (cancelled || !c1.length) return;
+      const loadTf = async (tf: "5m" | "15m" | "30m") => {
+        if (timeframe === tf && selected) return selected;
+        const rows = await ensureClientCandles(symbol, tf, MA_HISTORY_BARS);
+        return evaluateMaStrategy({ symbol, timeframe: tf, candles: rows });
+      };
+      const [r5, r15, r30] = await Promise.all([loadTf("5m"), loadTf("15m"), loadTf("30m")]);
+      if (cancelled) return;
+      setBounce(
+        evaluateMaBounce({
+          symbol,
+          candles1m: c1,
+          htf: { "5m": r5, "15m": r15, "30m": r30 },
+        }),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, timeframe, candles, hydrated, selected]);
 
   const refreshMtf = useCallback(async (sym: string, selectedTf: Timeframe, epoch: number) => {
     const next: MaStrategyResult[] = [];
     for (const tf of ALL_TIMEFRAMES) {
-      const rows = await ensureClientCandles(sym, tf);
+      const rows = await ensureClientCandles(sym, tf, MA_HISTORY_BARS);
       if (epoch !== seriesEpoch.current) return;
       if (!rows.length) continue;
       next.push(evaluateMaStrategy({ symbol: sym, timeframe: tf, candles: rows }));
@@ -271,7 +310,9 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
           ? {
               timeframe,
               state: selected.state,
-              label: stateLabel(selected.state),
+              label: selected.ready
+                ? stateLabel(selected.state)
+                : (selected.strongestCurrentEvent?.label ?? selected.reason ?? stateLabel(selected.state)),
               direction: stateDirection(selected.state),
               tone: selected.state,
             }
@@ -381,7 +422,7 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
           {loading && !candles.length ? <div className="ma-empty">Loading live candles…</div> : null}
           {candles.length ? (
             <>
-              <MaChart seriesKey={`${symbol}:${timeframe}`} candles={candles} result={selected} />
+              <MaChart seriesKey={`${symbol}:${timeframe}`} candles={candles} result={selected} bounce={timeframe === "1m" ? bounce : null} />
               <section className="ma-map">
                 <h2>MA Direction Map</h2>
                 <div className="ma-map-grid">
@@ -429,11 +470,50 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
 
           {selected?.ready ? (
             <>
+              {bounce && bounce.lifecycle !== "NONE" ? (
+                <section className="ma-structure">
+                  <h2>1m Entry</h2>
+                  <div className="ma-structure-row">
+                    <span>State</span>
+                    <b>
+                      {bounce.direction?.toUpperCase() ?? "—"} {bounce.lifecycle}
+                      {bounce.quality ? ` · ${bounce.quality}` : ""}
+                    </b>
+                  </div>
+                  <div className="ma-structure-row">
+                    <span>Setup</span>
+                    <b>{bounce.setupType ?? "—"}</b>
+                  </div>
+                  <div className="ma-structure-row">
+                    <span>Zone</span>
+                    <b>{bounce.zone?.label ?? "—"}</b>
+                  </div>
+                  <div className="ma-structure-row">
+                    <span>HTF</span>
+                    <b>{bounce.htfContext.label}</b>
+                  </div>
+                  {bounce.qualityFactors.length ? (
+                    <ul className="ma-bounce-factors">
+                      {bounce.qualityFactors.map((f) => (
+                        <li key={f.label} className={f.met ? "met" : ""}>
+                          {f.met ? "✓" : "✕"} {f.label}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <p className="ma-note">Deterministic MA bounce setup — not a trade recommendation.</p>
+                </section>
+              ) : null}
+
               <section className="ma-structure">
                 <h2>Structure</h2>
                 <div className="ma-structure-row">
                   <span>Overall</span>
-                  <b className={`tone-${stateTone(selected.state)}`}>{stateLabel(selected.state)}</b>
+                  <b className={`tone-${stateTone(selected.state)}`}>
+                    {selected.ready
+                      ? stateLabel(selected.state)
+                      : (selected.reason ?? selected.strongestCurrentEvent?.label ?? stateLabel(selected.state))}
+                  </b>
                 </div>
                 <div className="ma-structure-row">
                   <span>Long-term</span>

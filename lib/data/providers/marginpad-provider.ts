@@ -85,10 +85,12 @@ async function fetchKlinePage(base: string, interval: string, endMs?: number): P
 
 function chartKlinePages(timeframe: Timeframe, limit: number): number {
   if (limit <= 24) return 1;
-  if (timeframe === "1d") return 8;
-  if (timeframe === "4h") return 16;
-  if (timeframe === "1h") return 24;
-  return 40;
+  // Ensure MA Strategy (~270 bars) and chart history can paginate past a single short page.
+  const minForLimit = Math.max(3, Math.ceil(limit / 80) + 1);
+  if (timeframe === "1d") return Math.max(8, minForLimit);
+  if (timeframe === "4h") return Math.max(16, minForLimit);
+  if (timeframe === "1h") return Math.max(24, minForLimit);
+  return Math.max(40, minForLimit);
 }
 
 export async function fetchMarginPadChartCandles(

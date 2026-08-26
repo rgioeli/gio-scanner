@@ -54,15 +54,21 @@ export async function getCachedChartCandles(
     return merged.filter((c) => c.time < query.before!).slice(-limit);
   }
 
-  if (cached.length >= 48) {
+  if (cached.length >= limit) {
     refreshTail(symbol, timeframe);
     return cached.slice(-limit);
   }
 
+  // Partial cache (< requested limit) must backfill historical pages — never stall at 48 bars.
   const pending = inflight.get(id);
   const task =
     pending ??
-    fetchMarginPadChartCandles(symbol, timeframe, { limit }).then((rows) => write(symbol, timeframe, rows));
+    fetchMarginPadChartCandles(symbol, timeframe, { limit }).then((rows) => {
+      if (!rows.length) return cached;
+      if (!cached.length) return write(symbol, timeframe, rows);
+      const merged = mergeCandleSeries(cached, rows, timeframe, rows.length >= cached.length ? "replace" : "tail");
+      return write(symbol, timeframe, merged.length >= cached.length ? merged : rows);
+    });
   inflight.set(id, task);
   try {
     const series = await task;

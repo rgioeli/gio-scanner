@@ -4,6 +4,8 @@ export const MA_TYPE = "SMA" as const;
 
 export const MA_PERIODS = [21, 50, 100, 200] as const;
 
+export const MA_LONGEST_PERIOD = 200;
+
 export const PRIMARY_CROSS_PAIRS = [
   [21, 100],
   [50, 100],
@@ -16,18 +18,39 @@ export const CONTEXT_CROSS_PAIRS = [[21, 50]] as const;
 
 export const ALL_CROSS_PAIRS = [...PRIMARY_CROSS_PAIRS, ...CONTEXT_CROSS_PAIRS] as const;
 
-/** Closed candles needed for 200 MA + slope + recent history. */
-export const MA_HISTORY_BARS = 300;
-
 export const MA_SLOPE_LOOKBACK = 5;
 
 /** Approaching: distance must shrink over this many closed bars. */
 export const MA_CONVERGENCE_BARS = 3;
 
+/** Extra closed bars beyond MA200 for slopes, crosses, and bounce context. */
+export const MA_CROSS_LOOKBACK = 40;
+export const MA_HISTORY_SAFETY_BUFFER = 20;
+
+/**
+ * Closed candles required before MA Strategy / Bounce can evaluate.
+ * Forming candle is excluded from this count.
+ */
+export const MA_REQUIRED_CLOSED_BARS =
+  MA_LONGEST_PERIOD + Math.max(MA_SLOPE_LOOKBACK, MA_CROSS_LOOKBACK, MA_CONVERGENCE_BARS) + MA_HISTORY_SAFETY_BUFFER;
+
+/** Fetch/window size (includes room for one forming bar). */
+export const MA_HISTORY_BARS = MA_REQUIRED_CLOSED_BARS + 8;
+
 export const MA_APPROACH_MAX_PCT = 0.45;
 export const MA_APPROACH_MAX_ATR = 0.55;
 
+/** Do not permanently cache not-ready MA evaluations. */
+export const MA_LOADING_CACHE_TTL_MS = 8_000;
+
 export type RecencyBand = "JUST_CROSSED" | "RECENT" | "ESTABLISHED" | "OLD";
+
+export type MaHistoryReadiness =
+  | "READY"
+  | "LOADING_HISTORY"
+  | "INSUFFICIENT_HISTORY"
+  | "PROVIDER_ERROR"
+  | "STALE_DATA";
 
 export const MA_RECENCY_BARS: Record<Timeframe, { just: number; recent: number; established: number }> = {
   "1m": { just: 2, recent: 8, established: 24 },
