@@ -5,39 +5,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { PatternSidebar } from "@/components/pattern-sidebar";
 import dynamic from "next/dynamic";
+import {
+  applyClientLivePrice,
+  ensureClientCandles,
+  prependClientHistory,
+  prefetchClientTimeframes,
+  readClientCandles,
+  refreshClientTail,
+} from "@/lib/data/client-candle-store";
 import type { AnalyzeResult } from "@/lib/analysis/bias-engine";
-import { formationLabel, patternName } from "@/lib/patterns/copy";
-import { planDisplay, type DisplayMode } from "@/lib/patterns/display";
-import { findPatterns, isPpaiFormation } from "@/lib/patterns/engine";
+import { formationConfidenceCopy, formationLabel, patternName } from "@/lib/patterns/copy";
+import type { DisplayMode } from "@/lib/patterns/display";
+import { evaluatePpai, overlayPlan } from "@/lib/patterns/ppai/evaluate";
+import { markResolved, resolvedSet, setRuntimeSetup } from "@/lib/patterns/ppai/store";
+import type { PpaiSetup } from "@/lib/patterns/ppai/types";
 import type { DetectedPattern } from "@/lib/patterns/types";
-import { ALL_TIMEFRAMES, ANALYSIS_LOOKBACK, MAX_CANDLE_HISTORY, TIMEFRAME_MS, VIEWPORT_BUFFER } from "@/lib/timeframes";
+import { ALL_TIMEFRAMES, MAX_CANDLE_HISTORY, TIMEFRAME_MS } from "@/lib/timeframes";
 import type { Candle, MarketInstrument, MarketSnapshot, Timeframe } from "@/lib/types";
-
-function applyLivePrice(rows: Candle[], price: number, timeframe: Timeframe): Candle[] {
-  if (!rows.length || !Number.isFinite(price) || price <= 0) return rows;
-  const bucket = TIMEFRAME_MS[timeframe];
-  const nowBucket = Math.floor(Date.now() / bucket) * bucket;
-  const next = rows.slice();
-  const last = next[next.length - 1]!;
-  if (last.time >= nowBucket) {
-    next[next.length - 1] = {
-      ...last,
-      high: Math.max(last.high, price),
-      low: Math.min(last.low, price),
-      close: price,
-    };
-    return next;
-  }
-  next.push({
-    time: nowBucket,
-    open: last.close,
-    high: Math.max(last.close, price),
-    low: Math.min(last.close, price),
-    close: price,
-    volume: 0,
-  });
-  return next;
-}
 
 const PatternChart = dynamic(() => import("@/components/pattern-chart").then((m) => m.PatternChart), { ssr: false });
 
@@ -66,58 +50,62 @@ export function CoinWorkspace({
   const [displayMode, setDisplayMode] = useState<DisplayMode>("focus");
   const [showPatterns, setShowPatterns] = useState(true);
   const [showPpai, setShowPpai] = useState(true);
-  const [filter, setFilter] = useState<"all" | "bullish" | "bearish" | "harmonic">("all");
-  const [patterns, setPatterns] = useState<DetectedPattern[]>([]);
-  const [primary, setPrimary] = useState<DetectedPattern | null>(null);
+  const [setup, setSetup] = useState<PpaiSetup | null>(null);
+  const [scanningMessage, setScanningMessage] = useState("Scanning current market structure.");
   const [selected, setSelected] = useState<DetectedPattern | null>(null);
   const [highlight, setHighlight] = useState(false);
   const [analysis, setAnalysis] = useState<AnalyzeResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
-  const [mtf, setMtf] = useState<{ timeframe: Timeframe; label: string }[]>([]);
-  const previous = useRef<DetectedPattern[]>([]);
-  const previousPrimary = useRef<string | null>(null);
+  const [mtf, setMtf] = useState<{ timeframe: Timeframe; label: string; confidence: number | null }[]>([]);
+  const previousSetup = useRef<PpaiSetup | null>(null);
+  const lastEval = useRef<{ key: string; close: number } | null>(null);
   const lastRange = useRef<{ from: number; to: number } | null>(null);
-  const [viewRange, setViewRange] = useState<{ from: number; to: number } | null>(null);
   const instrumentRef = useRef<MarketInstrument | null>(null);
-  instrumentRef.current = instrument;
   const candleTf = useRef<Timeframe>(timeframe);
   const seriesEpoch = useRef(0);
+  const historyReady = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
+  const [ppaiReady, setPpaiReady] = useState(false);
+
+  useEffect(() => {
+    instrumentRef.current = instrument;
+  }, [instrument]);
 
   const switchTimeframe = (tf: Timeframe) => {
     if (tf === timeframe) return;
     seriesEpoch.current += 1;
     candleTf.current = tf;
-    previous.current = [];
-    previousPrimary.current = null;
+    previousSetup.current = null;
+    lastEval.current = null;
     lastRange.current = null;
     setTimeframe(tf);
-    setCandles([]);
-    setViewRange(null);
-    setPatterns([]);
-    setPrimary(null);
+    setSetup(null);
     setSelected(null);
     setHighlight(false);
     setAnalysis(null);
+    const cached = readClientCandles(symbol, tf);
+    if (cached.length >= 24) {
+      historyReady.current = true;
+      setCandles(cached);
+      setHydrated(true);
+      setPpaiReady(false);
+      setScanningMessage("Scanning current market structure.");
+    } else {
+      historyReady.current = false;
+      setHydrated(false);
+      setPpaiReady(false);
+      setScanningMessage("Loading candle history…");
+    }
   };
 
   const loadCandles = useCallback(
     async (tf: Timeframe, before?: number, append = false) => {
       const epoch = seriesEpoch.current;
-      const limit = append ? 1_000 : MAX_CANDLE_HISTORY;
-      const qs = new URLSearchParams({ timeframe: tf, limit: String(limit) });
-      if (before) qs.set("before", String(before));
-      const rows = (await fetch(`/api/market/${symbol}/candles?${qs}`).then((r) => r.json())) as Candle[];
-      if (epoch !== seriesEpoch.current || candleTf.current !== tf || !Array.isArray(rows) || !rows.length) return;
-      setCandles((current) => {
-        const merged = new Map<number, Candle>();
-        if (append) {
-          for (const c of current) merged.set(c.time, c);
-        }
-        for (const c of rows) merged.set(c.time, c);
-        const next = [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
-        const live = instrumentRef.current?.price;
-        return live ? applyLivePrice(next, live, tf) : next;
-      });
+      const rows = append && before
+        ? await prependClientHistory(symbol, tf, before)
+        : await ensureClientCandles(symbol, tf);
+      if (epoch !== seriesEpoch.current || candleTf.current !== tf || !rows.length) return;
+      setCandles(rows);
     },
     [symbol],
   );
@@ -128,9 +116,6 @@ export function CoinWorkspace({
       if (!active) return;
       const row = snap.instruments.find((item) => item.symbol === symbol) ?? null;
       setInstrument(row);
-      if (row?.price && candleTf.current === timeframe) {
-        setCandles((current) => (current.length ? applyLivePrice(current, row.price, timeframe) : current));
-      }
     };
     const pull = () => {
       fetch("/api/market")
@@ -153,59 +138,83 @@ export function CoinWorkspace({
       window.clearInterval(poll);
       source.close();
     };
-  }, [symbol, timeframe]);
-
-  useEffect(() => {
-    seriesEpoch.current += 1;
-    previous.current = [];
-    previousPrimary.current = null;
-    lastRange.current = null;
-    setCandles([]);
-    setViewRange(null);
-    setPatterns([]);
-    setPrimary(null);
-    setSelected(null);
-    setHighlight(false);
-    setAnalysis(null);
   }, [symbol]);
 
   useEffect(() => {
     let cancelled = false;
     const epoch = seriesEpoch.current;
     candleTf.current = timeframe;
-    const pull = async (limit: number) => {
-      const qs = new URLSearchParams({ timeframe, limit: String(limit) });
-      const rows = (await fetch(`/api/market/${symbol}/candles?${qs}`).then((r) => r.json())) as Candle[];
+    lastEval.current = null;
+    previousSetup.current = null;
+    const cached = readClientCandles(symbol, timeframe);
+    if (cached.length >= 24) {
+      historyReady.current = true;
+      setCandles(cached);
+      setHydrated(true);
+    } else {
+      historyReady.current = false;
+    }
+
+    void (async () => {
+      const rows = await ensureClientCandles(symbol, timeframe);
       if (cancelled || epoch !== seriesEpoch.current || candleTf.current !== timeframe) return;
-      if (!Array.isArray(rows) || !rows.length) return;
-      setCandles((current) => {
-        const merged = new Map<number, Candle>();
-        for (const c of rows) merged.set(c.time, c);
-        for (const c of current) if (!merged.has(c.time)) merged.set(c.time, c);
-        const next = [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
-        const live = instrumentRef.current?.price;
-        return live ? applyLivePrice(next, live, timeframe) : next;
+      if (!rows.length) {
+        setScanningMessage("Market data temporarily insufficient for pattern analysis.");
+        return;
+      }
+      setCandles(rows);
+      if (rows.length < 24) {
+        setScanningMessage("Market data temporarily insufficient for pattern analysis.");
+        return;
+      }
+      historyReady.current = true;
+      setHydrated(true);
+      prefetchClientTimeframes(symbol, timeframe);
+    })();
+
+    const timer = window.setInterval(() => {
+      if (!historyReady.current || candleTf.current !== timeframe) return;
+      void refreshClientTail(symbol, timeframe).then((rows) => {
+        if (cancelled || candleTf.current !== timeframe || !rows.length) return;
+        setCandles(rows);
       });
-    };
-    void pull(MAX_CANDLE_HISTORY);
-    const timer = setInterval(() => void pull(120), 4_000);
+    }, 2_000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      window.clearInterval(timer);
     };
   }, [symbol, timeframe]);
 
   useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+    const pullQuote = async () => {
+      const payload = (await fetch(`/api/market/${symbol}/quote`)
+        .then((r) => r.json())
+        .catch(() => null)) as { price?: number } | null;
+      if (cancelled || !payload?.price || candleTf.current !== timeframe) return;
+      setCandles(applyClientLivePrice(symbol, timeframe, payload.price));
+    };
+    void pullQuote();
+    const timer = window.setInterval(() => void pullQuote(), 1_500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [symbol, timeframe, hydrated]);
+
+  useEffect(() => {
     let cancelled = false;
     (async () => {
-      const rows: { timeframe: Timeframe; label: string }[] = [];
-      for (const tf of ["4h", "1h", "15m", "5m"] as Timeframe[]) {
-        const data = (await fetch(`/api/market/${symbol}/candles?timeframe=${tf}&limit=${ANALYSIS_LOOKBACK[tf]}`).then((r) => r.json())) as Candle[];
+      const rows: { timeframe: Timeframe; label: string; confidence: number | null }[] = [];
+      for (const tf of ["4h", "1h", "15m", "1d", "5m"] as Timeframe[]) {
+        const data = await ensureClientCandles(symbol, tf, 200);
         if (!Array.isArray(data)) continue;
-        const result = findPatterns({ symbol, timeframe: tf, candles: data });
+        const result = evaluatePpai({ symbol, timeframe: tf, candles: data });
         rows.push({
           timeframe: tf,
-          label: result.primary ? formationLabel(result.primary) : "No meaningful pattern developing",
+          label: result.setup ? formationLabel(result.setup.pattern, result.setup.lifecycle, result.setup.tradeState) : "No actionable PPAi setup",
+          confidence: result.setup ? Math.round(result.setup.formationConfidence) : null,
         });
       }
       if (!cancelled) setMtf(rows);
@@ -215,92 +224,77 @@ export function CoinWorkspace({
     };
   }, [symbol]);
 
-  const runDetect = useCallback(
-    (window: Candle[], from: number, to: number) => {
-      if (window.length < 8) {
-        setPatterns([]);
-        setPrimary(null);
-        return;
-      }
-      const lookback = candles.filter((c) => c.time < from).slice(-Math.max(VIEWPORT_BUFFER, 140));
-      const result = findPatterns({
-        symbol,
-        timeframe,
-        candles: [...lookback, ...window],
-        previous: previous.current,
-        previousPrimaryId: previousPrimary.current,
-        debugLifecycle: process.env.NODE_ENV === "development",
-        viewFrom: from,
-        viewTo: to,
-        lastPrice: window.at(-1)?.close ?? candles.at(-1)?.close,
-      });
-      const viewSpan = Math.max(to - from, 1);
-      const inView = result.patterns.filter((p) => {
-        if (p.timeframe !== timeframe) return false;
-        if (p.id === result.primary?.id) {
-          const overlap = Math.min(p.endTime, to) - Math.max(p.startTime, from);
-          return overlap > viewSpan * 0.06;
-        }
-        const overlap = Math.min(p.endTime, to) - Math.max(p.startTime, from);
-        const body = Math.max(p.endTime - p.startTime, 1);
-        return overlap > 0 && overlap / body >= 0.3 && p.endTime >= from + viewSpan * 0.25;
-      });
-      previous.current = [...result.deadCandidates, ...result.validatedPatterns, ...result.activeCandidates];
-      const nextPrimary = inView.find((p) => p.id === result.primary?.id) ?? inView[0] ?? null;
-      previousPrimary.current = nextPrimary?.id ?? null;
-      setPatterns(inView);
-      setPrimary(nextPrimary);
-    },
-    [candles, symbol, timeframe],
-  );
+  useEffect(() => {
+    if (!hydrated || candles.length < 24) {
+      return;
+    }
+    const last = candles[candles.length - 1]!;
+    const closedTime = candles.length > 1 ? candles[candles.length - 2]!.time : last.time;
+    const key = `${symbol}:${timeframe}:${seriesEpoch.current}:${closedTime}:${last.high}:${last.low}:${last.close}`;
+    const prev = lastEval.current;
+    if (prev && prev.key === key) return;
+    lastEval.current = { key, close: last.close };
+    const result = evaluatePpai({
+      symbol,
+      timeframe,
+      candles,
+      previous: previousSetup.current,
+      resolvedFingerprints: resolvedSet(symbol, timeframe),
+      allowLiveEvidence: true,
+      generation: seriesEpoch.current,
+    });
+    if (result.setup && ["TARGET_HIT", "INVALIDATED", "EXPIRED", "SUPERSEDED"].includes(result.setup.lifecycle)) {
+      markResolved(symbol, timeframe, result.setup.fingerprint);
+      void fetch("/api/ppai/predictions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: `${result.setup.fingerprint}:${result.setup.frozen?.confirmedAt ?? last.time}`,
+          fingerprint: result.setup.fingerprint,
+          symbol,
+          timeframe,
+          patternType: result.setup.pattern.type,
+          firstDisplayedAt: last.time,
+          confidenceAtDisplay: result.setup.formationConfidence,
+          confidenceHistory: [],
+          lifecycle: result.setup.lifecycle,
+          resolved: true,
+        }),
+      }).catch(() => undefined);
+    }
+    previousSetup.current = result.setup;
+    if (result.setup) setRuntimeSetup(result.setup);
+    setSetup(result.setup);
+    setScanningMessage(result.scanningMessage);
+    setPpaiReady(true);
+    setSelected((current) => (current && result.setup && current.id !== result.setup.patternId ? null : current));
+  }, [candles, symbol, timeframe, hydrated]);
 
   const onVisibleRange = useCallback(
     (from: number, to: number) => {
-      if (!candles.length) return;
-      const prev = lastRange.current;
-      const span = Math.max(to - from, 1);
-      if (prev && Math.abs(prev.from - from) / span < 0.03 && Math.abs(prev.to - to) / span < 0.03) {
-        return;
-      }
+      if (!hydrated || !candles.length) return;
       lastRange.current = { from, to };
-      setViewRange({ from, to });
-      runDetect(
-        candles.filter((c) => c.time >= from && c.time <= to),
-        from,
-        to,
-      );
       const oldest = candles[0];
       if (oldest && from <= oldest.time + 3 * TIMEFRAME_MS[timeframe] && !atMax) {
         void loadCandles(timeframe, oldest.time - 1, true);
       }
     },
-    [candles, runDetect, atMax, loadCandles, timeframe],
+    [candles, atMax, loadCandles, timeframe, hydrated],
   );
 
-  const visibleCards = useMemo(() => {
-    return patterns.filter((p) => {
-      if (p.timeframe !== timeframe) return false;
-      const ppai = isPpaiFormation(p.formation);
-      if (ppai && !showPpai) return false;
-      if (!ppai && !showPatterns) return false;
-      if (filter === "bullish") return p.direction === "bullish";
-      if (filter === "bearish") return p.direction === "bearish";
-      if (filter === "harmonic") return p.category === "harmonic";
-      return true;
-    });
-  }, [patterns, filter, showPatterns, showPpai, timeframe]);
+  const chartPatterns = useMemo(() => {
+    if (!ppaiReady || !showPatterns || !showPpai || !setup?.pattern) return [] as DetectedPattern[];
+    return [setup.pattern];
+  }, [setup, showPatterns, showPpai, ppaiReady]);
 
-  const displayPlan = useMemo(() => {
-    const last = candles[candles.length - 1];
-    const from = viewRange?.from ?? candles[0]?.time ?? 0;
-    const to = viewRange?.to ?? last?.time ?? 0;
-    return planDisplay(visibleCards, displayMode, selected?.id ?? primary?.id ?? null, 80, to, last?.close ?? 0, from);
-  }, [visibleCards, displayMode, selected, viewRange, primary, candles.length]);
+  const overlays = useMemo(
+    () => overlayPlan(ppaiReady && showPatterns && showPpai ? setup : null),
+    [setup, showPatterns, showPpai, ppaiReady],
+  );
+  const focus = selected ?? setup?.pattern ?? overlays[0]?.pattern ?? null;
 
   const openPattern = (item: DetectedPattern) => {
     setSelected(item);
-    previousPrimary.current = item.id;
-    setPrimary(item);
   };
 
   const analyze = async () => {
@@ -313,9 +307,6 @@ export function CoinWorkspace({
     }
   };
 
-  const focus = selected ?? displayPlan.primary;
-  const others = (displayPlan.overlays.find((o) => o.pattern.id === focus?.id)?.cluster ?? []).filter((p) => p.id !== focus?.id);
-
   return (
     <div className="coin-app">
       <header className="coin-top">
@@ -324,7 +315,7 @@ export function CoinWorkspace({
         </Link>
         <div>
           <b>{instrument?.baseAsset ?? symbol.replace("USDT", "")} / USDT</b>
-          <span>{instrument ? money(instrument.price) : "Loading…"}</span>
+          <span>{candles.length ? money(candles[candles.length - 1]!.close) : instrument ? money(instrument.price) : "Loading…"}</span>
         </div>
       </header>
       <div className="coin-tools">
@@ -345,12 +336,6 @@ export function CoinWorkspace({
         <label>
           <input type="checkbox" checked={showPpai} onChange={(e) => setShowPpai(e.target.checked)} /> PPAi
         </label>
-        <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} aria-label="Pattern filter">
-          <option value="all">All</option>
-          <option value="bullish">Bullish</option>
-          <option value="bearish">Bearish</option>
-          <option value="harmonic">Harmonic</option>
-        </select>
         <button className="analyze" onClick={() => void analyze()} disabled={analyzing}>
           {analyzing ? "Analyzing…" : "Analyze"}
         </button>
@@ -359,11 +344,14 @@ export function CoinWorkspace({
         <div className="coin-main">
           <PatternChart
             candles={candles}
-            patterns={visibleCards}
-            overlays={displayPlan.overlays}
-            selectedId={selected?.id ?? displayPlan.primary?.id ?? null}
+            patterns={chartPatterns}
+            overlays={overlays}
+            selectedId={selected?.id ?? overlays[0]?.pattern.id ?? null}
             highlight={highlight}
             seriesKey={`${symbol}-${timeframe}`}
+            displayMode={displayMode}
+            analysisReady={ppaiReady}
+            ensureFromTime={setup?.pattern.startTime ?? null}
             onSelect={openPattern}
             onVisibleRange={onVisibleRange}
           />
@@ -373,6 +361,12 @@ export function CoinWorkspace({
               <div key={row.timeframe}>
                 <b>{row.timeframe}</b>
                 <p>{row.label}</p>
+                {row.confidence != null ? (
+                  <span className="mtf-conf">
+                    <i style={{ width: `${row.confidence}%` }} />
+                    Confidence {row.confidence}%
+                  </span>
+                ) : null}
               </div>
             ))}
           </div>
@@ -390,20 +384,17 @@ export function CoinWorkspace({
               <b>{instrument?.derivatives.fundingRate == null ? UNAVAILABLE : `${instrument.derivatives.fundingRate.toFixed(3)}%`}</b>
             </div>
           </div>
-          {displayPlan.overlays.length > 0 && (
+          {setup?.pattern && showPatterns && showPpai && (
             <div className="coin-cards">
-              {displayPlan.overlays.map((card) => (
-                <button
-                  key={card.pattern.id}
-                  type="button"
-                  className={selected?.id === card.pattern.id ? "active" : ""}
-                  onClick={() => openPattern(card.pattern)}
-                >
-                  <b>{patternName(card.pattern.type)}</b>
-                  <span>{formationLabel(card.pattern)}</span>
-                  <small>Quality {card.pattern.quality}/100</small>
-                </button>
-              ))}
+              <button
+                type="button"
+                className={selected?.id === setup.pattern.id ? "active" : ""}
+                onClick={() => openPattern(setup.pattern)}
+              >
+                <b>{patternName(setup.pattern.type)}</b>
+                <span>{formationLabel(setup.pattern, setup.lifecycle, setup.tradeState)}</span>
+                <small>{formationConfidenceCopy(setup.formationConfidence)}</small>
+              </button>
             </div>
           )}
           {analysis && (
@@ -415,7 +406,7 @@ export function CoinWorkspace({
                   <li key={line}>{line}</li>
                 ))}
               </ul>
-              <p>What is missing: {analysis.missing}</p>
+              <p>What is missing: {setup?.nextStep ?? analysis.missing}</p>
               <p>Confirmation: {analysis.confirmation != null ? money(analysis.confirmation) : "—"}</p>
               <p>Invalidation: {analysis.invalidation != null ? money(analysis.invalidation) : "—"}</p>
               <p>Pattern target: {analysis.patternTarget != null ? money(analysis.patternTarget) : "—"}</p>
@@ -434,11 +425,11 @@ export function CoinWorkspace({
         </div>
         <PatternSidebar
           pattern={focus}
-          others={others}
+          setup={setup}
+          scanningMessage={scanningMessage}
           highlight={highlight}
           onClose={() => setSelected(null)}
           onHighlight={() => setHighlight((v) => !v)}
-          onSelectOther={openPattern}
         />
       </div>
     </div>

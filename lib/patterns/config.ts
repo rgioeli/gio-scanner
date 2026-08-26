@@ -5,14 +5,16 @@ export const patternConfig: PatternConfig = {
   minQuality: 62,
   minCandidateQuality: 55,
   primarySwitchMargin: 14,
-  flagRetraceMin: 0.12,
-  flagRetraceMax: 0.62,
+  flagRetraceMin: 0.15,
+  flagRetraceMax: 0.65,
   pivotStrength: 3,
   maxFlagBars: 48,
   expireBars: 80,
   fibProfile: "STANDARD",
+  cypherProfile: "CYPHER_STANDARD",
   clusterTimeOverlap: 0.45,
   clusterPriceOverlap: 0.4,
+  minAnchorSeparationBars: 2,
   gartley: {
     abXa: [0.55, 0.68],
     bcAb: [0.382, 0.886],
@@ -28,6 +30,65 @@ export const patternConfig: PatternConfig = {
     tolerance: 0.035,
   },
 };
+
+/** Rising/Falling Wedge structural gates (price-space, ATR-normalized). */
+export const geometryAuditRules = {
+  wickTolAtr: 0.45,
+  closeTolAtr: 0.22,
+  maxCloseViolations: 2,
+  maxMajorViolations: 2,
+  minContainmentChannel: 0.74,
+  minContainmentTriangle: 0.7,
+  minContainmentWedge: 0.72,
+  minContraction: 0.92,
+  maxTouchGapFrac: 0.62,
+  channelVsWedgeSlopeAtr: 0.018,
+};
+
+export const wedgeRules = {
+  minPivots: 4,
+  minConvergenceAtr: 0.42,
+  maxUntouchedFrac: 0.45,
+  touchTolAtr: 0.38,
+  maxCloseViolations: 2,
+  maxExpandMid: 1.08,
+  minWidthShrink: 0.88,
+  fourTouchQualityCap: 62,
+  minContractingSegments: 3,
+};
+
+export type CypherProfileId = "CYPHER_STANDARD" | "CYPHER_STRICT_1272";
+
+export const CYPHER_PROFILES: Record<
+  CypherProfileId,
+  {
+    id: CypherProfileId;
+    label: string;
+    bXa: [number, number];
+    cXa: [number, number];
+    dTargetRatio: number;
+    dTolerancePct: number;
+  }
+> = {
+  CYPHER_STANDARD: {
+    id: "CYPHER_STANDARD",
+    label: "Standard 1.13–1.414",
+    bXa: [0.382, 0.618],
+    cXa: [1.13, 1.414],
+    dTargetRatio: 0.786,
+    dTolerancePct: 0.05,
+  },
+  CYPHER_STRICT_1272: {
+    id: "CYPHER_STRICT_1272",
+    label: "Strict 1.272–1.414",
+    bXa: [0.382, 0.618],
+    cXa: [1.272, 1.414],
+    dTargetRatio: 0.786,
+    dTolerancePct: 0.05,
+  },
+};
+
+export const DEFAULT_CYPHER_PROFILE: CypherProfileId = "CYPHER_STANDARD";
 
 export const FIB_TOLERANCE = {
   STRICT: 0.018,

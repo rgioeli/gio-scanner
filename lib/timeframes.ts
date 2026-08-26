@@ -24,6 +24,30 @@ export const ANALYSIS_LOOKBACK: Record<Timeframe, number> = {
 
 export const MAX_CANDLE_HISTORY = 5_000;
 export const VIEWPORT_BUFFER = 80;
+
+/** Closed bars used for PPAi candidate generation (not the full 5k chart history). */
+export const PPAI_SCAN_LOOKBACK = 200;
+
+export const PPAI_ANALYSIS_LOOKBACK: Record<Timeframe, number> = {
+  "1m": PPAI_SCAN_LOOKBACK,
+  "5m": PPAI_SCAN_LOOKBACK,
+  "15m": PPAI_SCAN_LOOKBACK,
+  "30m": PPAI_SCAN_LOOKBACK,
+  "1h": PPAI_SCAN_LOOKBACK,
+  "4h": PPAI_SCAN_LOOKBACK,
+  "1d": PPAI_SCAN_LOOKBACK,
+};
+
+/** Forming setups must still own the right edge; confirmed/in-play may trail slightly. */
+export const PPAI_RECENCY_BARS: Record<Timeframe, number> = {
+  "1m": 8,
+  "5m": 8,
+  "15m": 8,
+  "30m": 8,
+  "1h": 8,
+  "4h": 8,
+  "1d": 8,
+};
 export const VIEWPORT_DEBOUNCE_MS = 400;
 export const LIVE_REEVAL_MS = 400;
 

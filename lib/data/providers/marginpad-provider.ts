@@ -1,3 +1,4 @@
+import { canonicalizeCandles, klineTimeToMs } from "@/lib/data/candle-series";
 import { providerLabels, runtimeConfig } from "@/lib/config";
 import { loadCollectorState, saveCollectorState, type PersistedCollectorState } from "@/lib/data/shared-store";
 import { classifyCondition, explainMarket, rankMarkets, scoreMarket, volumeBaseline } from "@/lib/scanner";
@@ -32,7 +33,7 @@ function toFiveMinuteCandle(row: MpCandle): Candle {
   const close = Number(row.close);
   const baseVolume = Number(row.vol);
   return {
-    time: Number(row.time) * 1_000,
+    time: klineTimeToMs(Number(row.time)),
     open: Number(row.open),
     high: Number(row.high),
     low: Number(row.low),
@@ -60,42 +61,34 @@ export function resampleFiveMinuteBars(rows: Candle[], timeframe: Timeframe): Ca
   return [...grouped.values()].sort((a, b) => a.time - b.time);
 }
 
-function paintFormingBar(rows: Candle[], price: number | undefined, timeframe: Timeframe): Candle[] {
-  if (!rows.length || price == null || !Number.isFinite(price) || price <= 0) return rows;
-  const bucket = TIMEFRAME_MS[timeframe];
-  const nowBucket = Math.floor(Date.now() / bucket) * bucket;
-  const next = rows.slice();
-  const last = next[next.length - 1]!;
-  if (last.time >= nowBucket) {
-    next[next.length - 1] = {
-      ...last,
-      high: Math.max(last.high, price),
-      low: Math.min(last.low, price),
-      close: price,
-    };
-    return next;
+async function fetchKlinePage(base: string, interval: string, endMs?: number): Promise<Candle[]> {
+  const endSec = endMs != null ? Math.floor(klineTimeToMs(endMs) / 1_000) : undefined;
+  const qs =
+    endSec != null
+      ? `interval=${encodeURIComponent(interval)}&end=${endSec}`
+      : `interval=${encodeURIComponent(interval)}`;
+  try {
+    const response = await fetch(
+      `${runtimeConfig.marginpadRestUrl}/api/v1/klines?symbol=${encodeURIComponent(base)}&${qs}`,
+      { cache: "no-store", headers: { accept: "application/json" } },
+    );
+    if (!response.ok) return [];
+    const text = await response.text();
+    if (!text.trim()) return [];
+    const payload = JSON.parse(text) as Envelope<MpCandle[]> | MpCandle[];
+    const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+    return rows.map(toFiveMinuteCandle).sort((a, b) => a.time - b.time);
+  } catch {
+    return [];
   }
-  next.push({
-    time: nowBucket,
-    open: last.close,
-    high: Math.max(last.close, price),
-    low: Math.min(last.close, price),
-    close: price,
-    volume: 0,
-  });
-  return next;
 }
 
-async function fetchKlinePage(base: string, interval: string, end?: number): Promise<Candle[]> {
-  const qs = end != null ? `interval=${encodeURIComponent(interval)}&end=${end}` : `interval=${encodeURIComponent(interval)}`;
-  const response = await fetch(
-    `${runtimeConfig.marginpadRestUrl}/api/v1/klines?symbol=${encodeURIComponent(base)}&${qs}`,
-    { cache: "no-store", headers: { accept: "application/json" } },
-  );
-  if (!response.ok) return [];
-  const payload = (await response.json()) as Envelope<MpCandle[]> | MpCandle[];
-  const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
-  return rows.map(toFiveMinuteCandle).sort((a, b) => a.time - b.time);
+function chartKlinePages(timeframe: Timeframe, limit: number): number {
+  if (limit <= 24) return 1;
+  if (timeframe === "1d") return 8;
+  if (timeframe === "4h") return 16;
+  if (timeframe === "1h") return 24;
+  return 40;
 }
 
 export async function fetchMarginPadChartCandles(
@@ -107,30 +100,42 @@ export async function fetchMarginPadChartCandles(
   const limit = Math.min(query.limit ?? MAX_CANDLE_HISTORY, MAX_CANDLE_HISTORY);
   const interval = MARGINPAD_INTERVAL[timeframe];
   const fetched: Candle[] = [];
-  const persisted = await loadCollectorState();
-  const livePrice =
-    persisted?.snapshot.instruments.find((item) => item.symbol === symbol)?.price ??
-    persisted?.prices.find(([item]) => item === base)?.[1];
+  const seen = new Set<number>();
 
   let end = query.before;
   let pages = 0;
-  const maxPages = 80;
+  const maxPages = chartKlinePages(timeframe, limit);
   while (fetched.length < limit && pages < maxPages) {
-    const page = await fetchKlinePage(base, interval, end);
+    if (pages > 0) await new Promise((resolve) => setTimeout(resolve, 80));
+    let page = await fetchKlinePage(base, interval, end);
+    if (!page.length && end != null) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      page = await fetchKlinePage(base, interval, end);
+    }
     pages += 1;
     if (!page.length) break;
+    let added = 0;
     for (const candle of page) {
-      if (!fetched.some((item) => item.time === candle.time)) fetched.push(candle);
+      if (seen.has(candle.time)) continue;
+      seen.add(candle.time);
+      fetched.push(candle);
+      added += 1;
     }
     fetched.sort((a, b) => a.time - b.time);
-    const nextEnd = page[0]!.time - 1;
-    if (end != null && nextEnd >= end) break;
-    end = nextEnd;
+    const oldest = page[0]!.time;
+    const newest = page[page.length - 1]!.time;
+    const span = Math.max(TIMEFRAME_MS[timeframe], newest - oldest);
+    if (end != null && oldest - TIMEFRAME_MS[timeframe] >= end && added === 0) break;
+    end = oldest - (added === 0 ? span : TIMEFRAME_MS[timeframe]);
+    if (added === 0) {
+      if (pages > 2) break;
+      continue;
+    }
     if (page.length < 20) break;
   }
 
-  const series = fetched.sort((a, b) => a.time - b.time).slice(-limit);
-  return query.before ? series : paintFormingBar(series, livePrice, timeframe);
+  const series = canonicalizeCandles(fetched, timeframe).slice(-limit);
+  return series;
 }
 
 class MarginPadHttpError extends Error {
@@ -293,7 +298,7 @@ export class MarginPadProvider implements MarketProvider {
     const close = Number(row.close);
     const baseVolume = Number(row.vol);
     return {
-      time: Number(row.time) * 1_000,
+      time: klineTimeToMs(Number(row.time)),
       open: Number(row.open),
       high: Number(row.high),
       low: Number(row.low),
@@ -536,11 +541,6 @@ export class MarginPadProvider implements MarketProvider {
       const latest = series.at(-1)!;
       const livePrice = this.prices.get(base);
       const price = Number.isFinite(livePrice) && (livePrice ?? 0) > 0 ? (livePrice as number) : latest.close;
-      if (Number.isFinite(price) && price > 0) {
-        latest.close = price;
-        latest.high = Math.max(latest.high, price);
-        latest.low = Math.min(latest.low, price);
-      }
       const at = (steps: number) => series.at(-1 - steps)?.close ?? price;
       const pct = (then: number) => (price / then - 1) * 100;
       const volume = latest.volume;

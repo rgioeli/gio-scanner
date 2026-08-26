@@ -148,7 +148,7 @@ describe("hysteresis", () => {
       whatWouldInvalidate: [],
       confirmationRequirement: "",
       breakdown: [],
-      geometry: { lines: [], zones: [] },
+      geometry: { drawingComplete: true, anchors: [], lines: [], actualFillPolygon: [], projectedFillPolygon: [], zones: [] },
       stage: 4,
       stageCount: 7,
       detectedAt: 1,

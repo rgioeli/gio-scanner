@@ -107,37 +107,17 @@ export function planDisplay(
   const selected = scored.find((p) => p.id === selectedId) ?? null;
   const selectedCluster = clusters.find((c) => c.some((p) => p.id === selectedId)) ?? null;
 
-  if (mode === "focus") {
-    const top = clusters[0];
-    const focus = selected ?? top?.[0] ?? null;
-    const focusCluster = selectedCluster ?? top ?? [];
-    if (focus) {
-      overlays.push({
-        pattern: focus,
-        render: "full",
-        showLevels: true,
-        cluster: focusCluster.length ? focusCluster : [focus],
-      });
-    }
-    for (const group of clusters) {
-      const head = group[0]!;
-      if (overlays.some((o) => o.pattern.id === head.id)) continue;
-      if (head.formation === "VALIDATED" || !isPpaiFormation(head.formation)) {
-        overlays.push({ pattern: head, render: "marker", showLevels: false, cluster: group });
-      }
-    }
-  } else {
-    for (const group of clusters) {
-      overlays.push({ pattern: group[0]!, render: "marker", showLevels: false, cluster: group });
-    }
-  }
-
-  if (selected) {
-    const cluster = selectedCluster ?? [selected];
-    const idx = overlays.findIndex((o) => o.pattern.id === selected.id || o.cluster.some((p) => p.id === selected.id));
-    const expanded: OverlayItem = { pattern: selected, render: "full", showLevels: true, cluster };
-    if (idx >= 0) overlays[idx] = expanded;
-    else overlays.push(expanded);
+  const top = clusters[0];
+  const focus = selected ?? top?.[0] ?? null;
+  void mode;
+  void selectedCluster;
+  if (focus) {
+    overlays.push({
+      pattern: focus,
+      render: "full",
+      showLevels: true,
+      cluster: [focus],
+    });
   }
 
   return { overlays, primary: overlays.find((o) => o.render === "full")?.pattern ?? clusters[0]?.[0] ?? null, clusters };

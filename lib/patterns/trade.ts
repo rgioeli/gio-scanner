@@ -5,6 +5,7 @@ import type { DetectedPattern } from "./types";
 export type TradeView = { lastPrice: number; viewFrom: number; viewTo: number };
 
 export function rewardRisk(pattern: DetectedPattern, lastPrice: number): number | null {
+  if (pattern.direction === "neutral") return null;
   const sl = pattern.invalidationPrice;
   const tp = pattern.patternTarget;
   const entry = pattern.confirmationPrice ?? lastPrice;

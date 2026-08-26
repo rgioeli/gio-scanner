@@ -59,7 +59,7 @@ function gartleyOf(closed: Candle[], xi: number, ai: number, bi: number, ci: num
     whatWouldInvalidate: [],
     confirmationRequirement: "PRZ",
     breakdown: [],
-    geometry: { lines: [], zones: [] },
+    geometry: { drawingComplete: true, anchors: [], lines: [], actualFillPolygon: [], projectedFillPolygon: [], zones: [] },
     stage: 4,
     stageCount: 6,
     detectedAt: x.time,

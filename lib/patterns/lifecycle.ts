@@ -55,6 +55,26 @@ function markDead(
   };
 }
 
+function confirmCypherReversal(pattern: DetectedPattern, ctx: DetectorContext): DetectedPattern {
+  const b = labeledPivot(pattern, "B");
+  const d = labeledPivot(pattern, "D");
+  if (!b || !d) return pattern;
+  const long = pattern.direction === "bullish";
+  for (const bar of ctx.closed) {
+    if (bar.time <= d.time) continue;
+    if (long ? bar.close > b.price : bar.close < b.price) {
+      return {
+        ...pattern,
+        confirmation: "CONFIRMED",
+        confirmationPrice: b.price,
+        breakoutPrice: bar.close,
+        events: [...(pattern.events ?? []), { at: bar.time, formation: "VALIDATED", confirmation: "CONFIRMED", note: "Reversal close through B" }],
+      };
+    }
+  }
+  return pattern;
+}
+
 export function applyLifecycle(pattern: DetectedPattern, ctx: DetectorContext): DetectedPattern {
   if (pattern.formation === "VALIDATED") {
     const last = ctx.closed[ctx.closed.length - 1];
@@ -63,8 +83,12 @@ export function applyLifecycle(pattern: DetectedPattern, ctx: DetectorContext): 
     const expirationThreshold = completionHorizonBars(ctx.timeframe, pattern.category, structureBars);
     const recencyThreshold = ppaiRecencyBars(ctx.timeframe, pattern.category);
     const viewportEndIndex = Math.max(0, ctx.closed.length - 1);
+    let next = pattern;
+    if (pattern.type === "cypher" && pattern.confirmation !== "CONFIRMED") {
+      next = confirmCypherReversal(pattern, ctx);
+    }
     return {
-      ...pattern,
+      ...next,
       lifecycle: {
         patternId: pattern.id,
         x: snap(labeledPivot(pattern, "X") ?? pattern.pivots[0]),
@@ -77,7 +101,7 @@ export function applyLifecycle(pattern: DetectedPattern, ctx: DetectorContext): 
         formation: "VALIDATED",
         expirationThreshold,
         recencyThreshold,
-        stillActiveReason: "validated historical structure",
+        stillActiveReason: next.confirmation === "CONFIRMED" ? "reversal confirmation closed" : "validated historical structure",
       },
     };
   }
@@ -96,7 +120,10 @@ function baseTrace(pattern: DetectedPattern, ctx: DetectorContext, latest: Pivot
     c: snap(labeledPivot(pattern, "C") ?? latest ?? undefined),
     projectedD: { low: pattern.przLow, high: pattern.przHigh },
     viewportEndIndex,
-    barsSinceLatestPivot: latest ? viewportEndIndex - latest.index : viewportEndIndex,
+    barsSinceLatestPivot: (() => {
+      const owned = pattern.lastObservedPatternIndex ?? latest?.index;
+      return owned != null ? Math.max(0, viewportEndIndex - owned) : viewportEndIndex;
+    })(),
     expirationThreshold,
     recencyThreshold,
   };
@@ -194,12 +221,28 @@ export function applyHarmonicLifecycle(pattern: DetectedPattern, ctx: DetectorCo
           return {
             ...pattern,
             formation: "VALIDATED",
+            confirmation: "NONE",
             formationProgress: 100,
             stage: pattern.stageCount,
             endTime: dPivotNow.time,
             quality: evaled.quality,
             harmonicMath: evaled.math,
             pivots: [...pattern.pivots.filter((p) => p.label !== "D"), { ...dPivotNow, label: "D" }],
+            confirmationPrice: b.price,
+            invalidationPrice: pattern.direction === "bullish" ? x.price - atr * 0.15 : x.price + atr * 0.15,
+            patternTarget: a.price,
+            geometry: {
+              ...pattern.geometry,
+              lines: [
+                ...pattern.geometry.lines.filter((l) => l.role !== "projection"),
+                { from: c, to: { ...dPivotNow, label: "D" }, style: "solid", role: "structure", tone: "structure" },
+              ],
+              captions: [
+                ...(pattern.geometry.captions ?? []).filter((cap) => !/Projected D/i.test(cap.text)),
+                { time: dPivotNow.time, price: dPivotNow.price, text: `D · ${evaled.math.actualDRatio?.toFixed(3) ?? ""} XC ✓` },
+              ],
+              anchors: [...pattern.geometry.anchors.filter((a) => a.role !== "D"), { id: "D", candleIndex: dPivotNow.index, timestamp: dPivotNow.time, exactPrice: dPivotNow.price, source: dPivotNow.kind === "high" ? "HIGH" : "LOW", role: "D" }],
+            },
             deathAt: undefined,
             deathReason: undefined,
             lifecycle: {
@@ -210,6 +253,9 @@ export function applyHarmonicLifecycle(pattern: DetectedPattern, ctx: DetectorCo
               stillActiveReason: "D pivot completed inside the PRZ and full harmonic ratios passed",
             },
           };
+        }
+        if (pattern.type === "cypher") {
+          return markDead(pattern, "INVALIDATED", "Actual D failed the 0.786 XC Cypher rule.", bar.time, { ...trace, barsSinceLatestPivot: barsSinceC, viewportEndIndex: i });
         }
       }
     }

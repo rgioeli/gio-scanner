@@ -40,12 +40,16 @@ export function findSignificantPivots(candles: Candle[], strength = 3, vol = 0, 
       out.push(p);
       continue;
     }
-    if (Math.abs(p.price - prev.price) < floor) continue;
     if (p.kind === prev.kind) {
-      const moreExtreme = p.kind === "high" ? p.price > prev.price : p.price < prev.price;
-      if (moreExtreme) out[out.length - 1] = p;
+      if (p.index - prev.index < 8) {
+        const moreExtreme = p.kind === "high" ? p.price > prev.price : p.price < prev.price;
+        if (moreExtreme) out[out.length - 1] = p;
+        continue;
+      }
+      out.push(p);
       continue;
     }
+    if (Math.abs(p.price - prev.price) < floor) continue;
     out.push(p);
   }
   return out;

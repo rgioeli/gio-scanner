@@ -3,5 +3,5 @@ import { CoinWorkspace } from "@/components/coin-workspace";
 
 export default async function CoinPage({ params }: { params: Promise<{ symbol: string }> }) {
   const { symbol } = await params;
-  return <CoinWorkspace symbol={symbol.toUpperCase()} courseLinks={runtimeConfig.courseLinks} />;
+  return <CoinWorkspace key={symbol.toUpperCase()} symbol={symbol.toUpperCase()} courseLinks={runtimeConfig.courseLinks} />;
 }

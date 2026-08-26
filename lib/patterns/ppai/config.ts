@@ -1,0 +1,16 @@
+export const ppaiConfig = {
+  formingVisibleMin: 50,
+  visibleMin: 68,
+  hideBelow: 60,
+  hideForEvals: 3,
+  switchMargin: 12,
+  liveSwitchPenalty: 6,
+  formingCloseWeight: 0.18,
+  minRr: 1.4,
+  chaseAtr: 1.15,
+  materialBarMoveAtr: 0.12,
+  minDisplayScore: 48,
+  noneCopy: "No high-confidence pattern spotted. Still watching current price action.",
+  noActionCopy: "No actionable PPAi setup right now.",
+  minProjectedRr: 0.9,
+};

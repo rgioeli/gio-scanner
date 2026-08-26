@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   Activity,
@@ -23,7 +23,21 @@ import type {
   MarketSnapshot,
   Timeframe,
 } from "@/lib/types";
+import type { MaCoinSummary, MaScanFilter } from "@/lib/strategies/ma/types";
+import { stateTone } from "@/lib/strategies/ma/state";
 
+const MA_FILTERS: { id: MaScanFilter | "off"; label: string }[] = [
+  { id: "off", label: "All" },
+  { id: "any", label: "Any MA Setup" },
+  { id: "bullish", label: "Bullish MA" },
+  { id: "bearish", label: "Bearish MA" },
+  { id: "shift", label: "MA Shift / Recovery" },
+  { id: "approaching", label: "Approaching Cross" },
+  { id: "recent_cross", label: "Recent Cross" },
+  { id: "cross_100_200", label: "100/200 Cross" },
+  { id: "full_alignment", label: "200 Alignment" },
+  { id: "perfect_stack", label: "Perfect Stack" },
+];
 const conditionStyle: Record<MarketCondition, string> = {
   QUIET: "slate",
   ACTIVE: "blue",
@@ -164,6 +178,7 @@ function mergeSnapshots(current: MarketSnapshot, incoming: MarketSnapshot): Mark
 }
 
 function readCachedSnapshot(): MarketSnapshot | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY);
     if (!raw) return null;
@@ -187,16 +202,21 @@ export function ScannerDashboard() {
   const [snapshot, setSnapshot] = useState<MarketSnapshot | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
+  const [maFilter, setMaFilter] = useState<MaScanFilter | "off">("off");
+  const [maBySymbol, setMaBySymbol] = useState<Record<string, MaCoinSummary>>({});
   const [minimumVolume, setMinimumVolume] = useState(0);
   const [eventState, setEventState] = useState<"connecting" | "connected" | "failed">("connecting");
   useEffect(() => {
-    const cached = readCachedSnapshot();
-    if (cached) {
-      setSnapshot(cached);
-      setEventState("connected");
-    }
     let active = true;
     let errors = 0;
+    const cached = readCachedSnapshot();
+    if (cached) {
+      queueMicrotask(() => {
+        if (!active) return;
+        setSnapshot(cached);
+        setEventState("connected");
+      });
+    }
     const applySnapshot = (data: MarketSnapshot) => {
       if (!active) return;
       setSnapshot((current) => {
@@ -256,9 +276,32 @@ export function ScannerDashboard() {
       source.close();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const pullMa = () => {
+      const qs = maFilter !== "off" && maFilter !== "any" ? `?filter=${maFilter}` : "?filter=any";
+      fetch(`/api/ma/scan${qs}`)
+        .then((r) => r.json())
+        .then((data: { summaries?: MaCoinSummary[] }) => {
+          if (!active || !Array.isArray(data.summaries)) return;
+          const next: Record<string, MaCoinSummary> = {};
+          for (const row of data.summaries) next[row.symbol] = row;
+          setMaBySymbol(next);
+        })
+        .catch(() => undefined);
+    };
+    pullMa();
+    const timer = window.setInterval(pullMa, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [maFilter]);
+
   const rows = useMemo(
-    () =>
-      (snapshot?.instruments ?? []).filter((item) => {
+    () => {
+      const list = (snapshot?.instruments ?? []).filter((item) => {
         const match = `${item.baseAsset} ${item.symbol}`
           .toLowerCase()
           .includes(query.toLowerCase());
@@ -272,9 +315,29 @@ export function ScannerDashboard() {
           (filter === "Declining" && (item.priceChanges["5m"] ?? 0) < 0) ||
           (filter === "Liquidations" &&
             (item.derivatives.liquidationsUsd ?? 0) > 0);
-        return match && volume && filterMatch;
-      }),
-    [snapshot, query, filter, minimumVolume],
+        if (!match || !volume || !filterMatch) return false;
+        if (maFilter === "off") return true;
+        const ma = maBySymbol[item.symbol];
+        if (!ma) return maFilter === "none";
+        if (maFilter === "any") return ma.strongestEvent !== "NEUTRAL";
+        if (maFilter === "none") return ma.strongestEvent === "NEUTRAL";
+        if (maFilter === "bullish") return ma.direction === "bullish";
+        if (maFilter === "bearish") return ma.direction === "bearish";
+        if (maFilter === "approaching" || maFilter === "shift") {
+          return /SHIFT|RECOVERY/i.test(ma.state) || /NEAR/i.test(ma.strongestLabel);
+        }
+        if (maFilter === "recent_cross") return /CROSS|SHIFT|RECOVERY/i.test(ma.strongestLabel);
+        if (maFilter === "cross_100_200") return /100\/200/i.test(ma.strongestLabel);
+        if (maFilter === "full_alignment") {
+          return ma.state.includes("200_ALIGNMENT") || ma.state.includes("PERFECT_");
+        }
+        if (maFilter === "perfect_stack") return ma.state.includes("PERFECT_");
+        return true;
+      });
+      if (maFilter === "off") return list;
+      return [...list].sort((a, b) => (maBySymbol[b.symbol]?.priority ?? 0) - (maBySymbol[a.symbol]?.priority ?? 0));
+    },
+    [snapshot, query, filter, minimumVolume, maFilter, maBySymbol],
   );
   const unavailable =
     snapshot?.status === "unavailable" || eventState === "failed";
@@ -290,6 +353,9 @@ export function ScannerDashboard() {
         </div>
         <div className="topbar-right">
           <Status snapshot={snapshot} />
+          <a className="ma-nav" href="/ma-strategy">
+            MA Strategy
+          </a>
           <span className="market-type">
             {snapshot?.sourceLabel ?? "Live market data"}
           </span>
@@ -340,10 +406,25 @@ export function ScannerDashboard() {
           ].map((name) => (
             <button
               key={name}
-              className={filter === name ? "filter active" : "filter"}
-              onClick={() => setFilter(name)}
+              className={filter === name && maFilter === "off" ? "filter active" : "filter"}
+              onClick={() => {
+                setFilter(name);
+                setMaFilter("off");
+              }}
             >
               {name}
+            </button>
+          ))}
+          {MA_FILTERS.filter((f) => f.id !== "off").map((item) => (
+            <button
+              key={item.id}
+              className={maFilter === item.id ? "filter active" : "filter"}
+              onClick={() => {
+                setMaFilter(item.id);
+                setFilter("All");
+              }}
+            >
+              {item.label}
             </button>
           ))}
         </div>
@@ -443,6 +524,12 @@ export function ScannerDashboard() {
                     />
                   </th>
                   <th>Condition</th>
+                  <th>
+                    <MetricLabel
+                      label="MA Strategy"
+                      help="Strongest current moving-average strategy event across timeframes. Click to open the MA Strategy page."
+                    />
+                  </th>
                   <th aria-label="Open details" />
                 </tr>
               </thead>
@@ -451,7 +538,11 @@ export function ScannerDashboard() {
                   <MarketRow
                     key={item.symbol}
                     item={item}
+                    ma={maBySymbol[item.symbol]}
                     onOpen={() => router.push(`/coin/${item.symbol}`)}
+                    onOpenMa={(tf) =>
+                      router.push(`/ma-strategy?symbol=${item.symbol}&tf=${tf ?? "15m"}`)
+                    }
                   />
                 ))}
               </tbody>
@@ -462,7 +553,11 @@ export function ScannerDashboard() {
               <MarketCard
                 key={item.symbol}
                 item={item}
+                ma={maBySymbol[item.symbol]}
                 onOpen={() => router.push(`/coin/${item.symbol}`)}
+                onOpenMa={(tf) =>
+                  router.push(`/ma-strategy?symbol=${item.symbol}&tf=${tf ?? "15m"}`)
+                }
               />
             ))}
           </section>
@@ -505,12 +600,58 @@ function RankEvent({ item }: { item: MarketInstrument }) {
     </span>
   );
 }
-function MarketRow({
-  item,
+function MaBadge({
+  ma,
   onOpen,
 }: {
+  ma?: MaCoinSummary;
+  onOpen: (tf?: Timeframe | null) => void;
+}) {
+  const open = (event: MouseEvent | KeyboardEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    onOpen(ma?.strongestTimeframe ?? "15m");
+  };
+  if (!ma || ma.strongestEvent === "NEUTRAL") {
+    return (
+      <span
+        role="link"
+        tabIndex={0}
+        className="ma-badge none"
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") open(event);
+        }}
+      >
+        No Setup
+      </span>
+    );
+  }
+  return (
+    <span
+      role="link"
+      tabIndex={0}
+      className={`ma-badge tone-${stateTone(ma.state)}`}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") open(event);
+      }}
+    >
+      {ma.strongestLabel}
+    </span>
+  );
+}
+
+function MarketRow({
+  item,
+  ma,
+  onOpen,
+  onOpenMa,
+}: {
   item: MarketInstrument;
+  ma?: MaCoinSummary;
   onOpen: () => void;
+  onOpenMa: (tf?: Timeframe | null) => void;
 }) {
   const baseline = item.baselines["5m"];
   return (
@@ -557,6 +698,9 @@ function MarketRow({
         <Condition value={item.condition} />
       </td>
       <td>
+        <MaBadge ma={ma} onOpen={onOpenMa} />
+      </td>
+      <td>
         <ChevronRight size={18} className="chevron" />
       </td>
     </tr>
@@ -564,10 +708,14 @@ function MarketRow({
 }
 function MarketCard({
   item,
+  ma,
   onOpen,
+  onOpenMa,
 }: {
   item: MarketInstrument;
+  ma?: MaCoinSummary;
   onOpen: () => void;
+  onOpenMa: (tf?: Timeframe | null) => void;
 }) {
   return (
     <button className="market-card" onClick={onOpen}>
@@ -582,6 +730,9 @@ function MarketCard({
       <div className="card-price">
         <strong>{formatMoney(item.price, false)}</strong>
         <Change value={item.priceChanges["5m"]} />
+      </div>
+      <div style={{ marginTop: 10 }}>
+        <MaBadge ma={ma} onOpen={onOpenMa} />
       </div>
       <div className="card-grid">
         <span>

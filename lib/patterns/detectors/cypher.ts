@@ -1,9 +1,11 @@
 import { adherenceScore, inBand, ratio } from "../fibonacci";
-import { activeTolerance, patternConfig } from "../config";
+import { CYPHER_PROFILES, DEFAULT_CYPHER_PROFILE, patternConfig, type CypherProfileId } from "../config";
 import type { HarmonicCheck, HarmonicMath, Pivot } from "../types";
 import { chronological } from "./gartley";
 
-const C = patternConfig.cypher;
+export function resolveCypherProfile(id?: CypherProfileId): (typeof CYPHER_PROFILES)[CypherProfileId] {
+  return CYPHER_PROFILES[id ?? patternConfig.cypherProfile ?? DEFAULT_CYPHER_PROFILE] ?? CYPHER_PROFILES.CYPHER_STANDARD;
+}
 
 export function cypherOrientation(x: Pivot, a: Pivot, b: Pivot, c: Pivot): "bullish" | "bearish" | null {
   const bull = x.kind === "low" && a.kind === "high" && b.kind === "low" && c.kind === "high";
@@ -20,73 +22,142 @@ export function cypherGeometryOk(x: Pivot, a: Pivot, b: Pivot, c: Pivot, atr: nu
   const xa = Math.abs(a.price - x.price);
   if (xa < atr * 1.1) return false;
   if (dir === "bullish") {
-    if (!(b.price < a.price && b.price > x.price - atr * 0.2)) return false;
-    if (!(c.price > a.price + atr * 0.05)) return false;
+    if (!(b.price > x.price && b.price < a.price)) return false;
+    if (!(c.price > a.price)) return false;
+    if (d && !(d.kind === "low" && d.price < c.price && d.price > x.price)) return false;
   } else {
-    if (!(b.price > a.price && b.price < x.price + atr * 0.2)) return false;
-    if (!(c.price < a.price - atr * 0.05)) return false;
-  }
-  if (d) {
-    if (d.kind === c.kind) return false;
-    if (dir === "bullish" && d.price >= c.price) return false;
-    if (dir === "bearish" && d.price <= c.price) return false;
+    if (!(b.price < x.price && b.price > a.price)) return false;
+    if (!(c.price < a.price)) return false;
+    if (d && !(d.kind === "high" && d.price > c.price && d.price < x.price)) return false;
   }
   return true;
 }
 
-export function cypherPrz(x: Pivot, c: Pivot) {
-  const xc = c.price - x.price;
-  const d = c.price - xc * 0.786;
-  const pad = Math.abs(d) * 0.003 + Math.abs(xc) * 0.004;
-  return { xc786: d, low: d - pad, high: d + pad };
+export function cypherProjectedD(x: Pivot, c: Pivot, dTargetRatio = 0.786): number {
+  const xc = Math.abs(c.price - x.price);
+  const bullish = c.kind === "high";
+  return bullish ? c.price - dTargetRatio * xc : c.price + dTargetRatio * xc;
 }
 
-export function evaluateCypher(x: Pivot, a: Pivot, b: Pivot, c: Pivot, atr: number, d?: Pivot): {
+export function cypherPrz(x: Pivot, c: Pivot, dTargetRatio: number, dTolerancePct: number) {
+  const xc = Math.abs(c.price - x.price);
+  const loR = dTargetRatio * (1 - dTolerancePct);
+  const hiR = dTargetRatio * (1 + dTolerancePct);
+  const pLo = cypherProjectedD(x, c, loR);
+  const pHi = cypherProjectedD(x, c, hiR);
+  const ideal = cypherProjectedD(x, c, dTargetRatio);
+  return { xc786: ideal, low: Math.min(pLo, pHi), high: Math.max(pLo, pHi), ideal };
+}
+
+export function evaluateCypher(
+  x: Pivot,
+  a: Pivot,
+  b: Pivot,
+  c: Pivot,
+  atr: number,
+  d?: Pivot,
+  profileId?: CypherProfileId,
+): {
   ok: boolean;
   quality: number;
   math: HarmonicMath;
   stage: number;
+  bRatio: number;
+  cRatio: number;
+  dRatio: number | null;
+  projectedD: number;
 } {
-  const tol = activeTolerance();
+  const profile = resolveCypherProfile(profileId);
   const geom = cypherGeometryOk(x, a, b, c, atr, d);
-  const abXa = ratio(b.price - a.price, a.price - x.price);
-  const cXa = ratio(c.price - x.price, a.price - x.price);
-  const prz = cypherPrz(x, c);
+  const xa = Math.abs(a.price - x.price);
+  const xc = Math.abs(c.price - x.price);
+  const bRatio = ratio(a.price - b.price, a.price - x.price);
+  const cRatio = ratio(c.price - x.price, a.price - x.price);
+  const bPass = geom && inBand(bRatio, profile.bXa, 1e-6);
+  const cBeyond = cypherOrientation(x, a, b, c) === "bullish" ? c.price > a.price : c.price < a.price;
+  const cPass = geom && cBeyond && inBand(cRatio, profile.cXa, 1e-6);
+  const prz = cypherPrz(x, c, profile.dTargetRatio, profile.dTolerancePct);
+  const projectedD = prz.ideal;
+  const dBand: [number, number] = [profile.dTargetRatio * (1 - profile.dTolerancePct), profile.dTargetRatio * (1 + profile.dTolerancePct)];
+
   const checks: HarmonicCheck[] = [
-    { name: "AB/XA", value: abXa, expected: "0.382–0.618", pass: inBand(abXa, C.abXa, tol), note: abXa.toFixed(3) },
-    { name: "C/XA", value: cXa, expected: "1.130–1.414 (C beyond A)", pass: inBand(cXa, C.bcXa!, tol) && geom, note: cXa.toFixed(3) },
+    { name: "XA", value: 1, expected: "1.000 base", pass: xa > 0, note: xa.toFixed(4), deviation: 0 },
+    {
+      name: "B/XA",
+      value: bRatio,
+      expected: `${profile.bXa[0]}–${profile.bXa[1]}`,
+      pass: bPass,
+      note: bRatio.toFixed(3),
+      deviation: bRatio - 0.5,
+    },
+    {
+      name: "C/XA",
+      value: cRatio,
+      expected: `${profile.cXa[0]}–${profile.cXa[1]}`,
+      pass: cPass,
+      note: cRatio.toFixed(3),
+      deviation: cRatio - (profile.cXa[0] + profile.cXa[1]) / 2,
+    },
   ];
+
+  let dRatio: number | null = null;
+  let dPass = true;
   if (d) {
-    const dXc = ratio(d.price - c.price, c.price - x.price);
+    dRatio = xc > 0 ? Math.abs(c.price - d.price) / xc : 0;
     const inPrz = d.price >= prz.low && d.price <= prz.high;
+    dPass = inBand(dRatio, dBand, 0) && inPrz && geom;
     checks.push(
-      { name: "D/XC", value: dXc, expected: "~0.786 (0.75–0.82)", pass: inBand(dXc, C.cdXc!, tol), note: dXc.toFixed(3) },
-      { name: "D in PRZ", value: d.price, expected: `${prz.low.toFixed(4)}–${prz.high.toFixed(4)}`, pass: inPrz, note: inPrz ? "inside" : "outside" },
+      {
+        name: "D/XC",
+        value: dRatio,
+        expected: `${profile.dTargetRatio} ± ${profile.dTolerancePct * 100}%`,
+        pass: inBand(dRatio, dBand, 0),
+        note: dRatio.toFixed(3),
+        deviation: dRatio - profile.dTargetRatio,
+      },
+      {
+        name: "D in PRZ",
+        value: d.price,
+        expected: `${prz.low.toFixed(4)}–${prz.high.toFixed(4)}`,
+        pass: inPrz,
+        note: inPrz ? "inside" : "outside",
+        deviation: d.price - projectedD,
+      },
     );
   } else {
-    checks.push({ name: "D/XC", value: null, expected: "~0.786 (projected)", pass: true, note: "pending D" });
+    checks.push({
+      name: "D/XC",
+      value: profile.dTargetRatio,
+      expected: `${profile.dTargetRatio} XC projected`,
+      pass: true,
+      note: "pending D",
+      deviation: null,
+    });
   }
-  const fibOk = checks.filter((row) => row.value != null).every((row) => row.pass) && checks[0]!.pass && checks[1]!.pass;
-  const dOk = !d || checks.every((row) => row.pass);
-  const przQuality = 82;
-  const pivotQuality = Math.min(100, Math.round((Math.abs(a.price - x.price) / (atr || 1)) * 18));
+
+  const xabcOk = bPass && cPass && geom;
+  const ok = xabcOk && (!d || dPass);
   const scores = [
-    adherenceScore(abXa, 0.5, C.abXa, tol),
-    adherenceScore(cXa, 1.272, C.bcXa!, tol),
-    d ? adherenceScore(ratio(d.price - c.price, c.price - x.price), 0.786, C.cdXc!, tol) : 78,
+    bPass ? adherenceScore(bRatio, 0.5, profile.bXa, 0) : 0,
+    cPass ? adherenceScore(cRatio, (profile.cXa[0] + profile.cXa[1]) / 2, profile.cXa, 0) : 0,
+    d && dRatio != null ? (dPass ? adherenceScore(dRatio, profile.dTargetRatio, dBand, 0) : 0) : 78,
     geom ? 90 : 0,
   ];
-  const quality = Math.round(scores.reduce((s, n) => s + n, 0) / scores.length);
-  const ok = geom && fibOk && dOk && quality >= 55;
+  const quality = xabcOk ? Math.round(scores.reduce((s, n) => s + n, 0) / scores.length) : 0;
   const math: HarmonicMath = {
     family: "cypher",
-    profile: patternConfig.fibProfile,
-    tolerance: tol,
+    profile: profile.id,
+    cypherProfileUsed: profile.id,
+    tolerance: profile.dTolerancePct,
     geometryValid: geom,
-    pivotQuality,
-    przQuality,
+    pivotQuality: Math.min(100, Math.round((xa / (atr || 1)) * 18)),
+    przQuality: dPass ? 88 : 70,
     checks,
+    xaMagnitude: xa,
+    projectedD,
+    actualDRatio: dRatio,
     prz: { xa786: null, bcProjection: null, abEqualsCd: null, low: prz.low, high: prz.high },
   };
-  return { ok, quality, math, stage: d && ok ? 6 : checks[1]?.pass ? 4 : 3 };
+  const stage = d && dPass ? 6 : cPass ? 4 : bPass ? 3 : 2;
+  return { ok, quality, math, stage, bRatio, cRatio, dRatio, projectedD };
 }

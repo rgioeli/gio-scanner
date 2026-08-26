@@ -40,6 +40,7 @@ export interface Pivot {
   kind: "high" | "low";
   index: number;
   label?: string;
+  source?: "HIGH" | "LOW" | "CLOSE" | "OPEN" | "BODY_HIGH" | "BODY_LOW" | "MIDPOINT";
 }
 
 export interface ScoreBreakdown {
@@ -58,6 +59,10 @@ export interface GeometryLine {
   tag?: string;
   tone?: GeometryTone;
   arrow?: boolean;
+  slopePricePerBar?: number;
+  slopeAtrPerBar?: number;
+  startIndex?: number;
+  endIndex?: number;
 }
 
 export interface GeometryCaption {
@@ -66,10 +71,92 @@ export interface GeometryCaption {
   text: string;
 }
 
+export type GeometryReadiness = "PARTIAL" | "BOUNDARIES_READY" | "COMPLETE" | "PROJECTABLE";
+export type AnchorSource = NonNullable<Pivot["source"]>;
+
+export interface GeometryAnchor {
+  id: string;
+  candleIndex: number;
+  timestamp: number;
+  exactPrice: number;
+  source: AnchorSource;
+  role: string;
+}
+
+export interface GeometryPoint {
+  candleIndex: number;
+  timestamp: number;
+  price: number;
+}
+
+export interface GeometryLevel {
+  role: "confirmation" | "invalidation" | "target";
+  price: number;
+  method: string;
+  startIndex: number;
+  endIndex: number;
+  startTime: number;
+  endTime: number;
+}
+
 export interface PatternGeometry {
+  drawingComplete: boolean;
+  patternId?: string;
+  patternType?: PatternType;
+  symbol?: string;
+  timeframe?: Timeframe;
+  patternStartIndex?: number;
+  latestObservedIndex?: number;
+  projectionEndIndex?: number;
+  apexIndex?: number;
+  apexTime?: number;
+  apexPrice?: number;
+  correctionStartIndex?: number;
+  actualGeometryStartIndex?: number;
+  actualGeometryEndIndex?: number;
+  projectionStartIndex?: number;
+  impulseStartIndex?: number;
+  impulseEndIndex?: number;
+  geometryReadiness?: GeometryReadiness;
+  containmentRatio?: number;
+  boundaryViolationCount?: number;
+  anchors: GeometryAnchor[];
   lines: GeometryLine[];
-  zones: { low: number; high: number; fromTime: number; toTime: number; role: "prz" | "target" | "body"; style: "solid" | "dashed" }[];
+  actualLines?: GeometryLine[];
+  projectedLines?: GeometryLine[];
+  actualFillPolygon: GeometryPoint[];
+  projectedFillPolygon: GeometryPoint[];
+  zones: {
+    low: number;
+    high: number;
+    fromTime: number;
+    toTime: number;
+    fromIndex?: number;
+    toIndex?: number;
+    role: "prz" | "target" | "body" | "resistance" | "support";
+    style: "solid" | "dashed";
+  }[];
   captions?: GeometryCaption[];
+  confirmationGeometry?: GeometryLevel;
+  invalidationGeometry?: GeometryLevel;
+  targetGeometry?: GeometryLevel;
+}
+
+export interface GeometryAudit {
+  valid: boolean;
+  ownershipScore: number;
+  containmentScore: number;
+  alternationScore: number;
+  touchScore: number;
+  violationScore: number;
+  contractionScore: number;
+  currentnessScore: number;
+  geometryExplanationScore: number;
+  closeViolationCount: number;
+  wickViolationCount: number;
+  insideEnvelopeRatio: number;
+  failures: string[];
+  penalties: string[];
 }
 
 export interface DetectedPattern {
@@ -85,6 +172,14 @@ export interface DetectedPattern {
   formationProgress: number;
   startTime: number;
   endTime: number;
+  patternStartIndex?: number;
+  patternStartTime?: number;
+  lastObservedPatternIndex?: number;
+  lastObservedPatternTime?: number;
+  correctionStartIndex?: number;
+  projectionEndIndex?: number;
+  projectionEndTime?: number;
+  targetMethodology?: string;
   pivots: Pivot[];
   confirmationPrice: number | null;
   breakoutPrice: number | null;
@@ -105,6 +200,7 @@ export interface DetectedPattern {
   confirmationRequirement: string;
   breakdown: ScoreBreakdown[];
   geometry: PatternGeometry;
+  geometryAudit?: GeometryAudit;
   stage: number;
   stageCount: number;
   detectedAt: number;
@@ -122,16 +218,21 @@ export interface HarmonicCheck {
   expected: string;
   pass: boolean;
   note: string;
+  deviation?: number | null;
 }
 
 export interface HarmonicMath {
   family: "gartley" | "cypher";
-  profile: "STRICT" | "STANDARD";
+  profile: "STRICT" | "STANDARD" | "CYPHER_STANDARD" | "CYPHER_STRICT_1272";
+  cypherProfileUsed?: "CYPHER_STANDARD" | "CYPHER_STRICT_1272";
   tolerance: number;
   geometryValid: boolean;
   pivotQuality: number;
   przQuality: number;
   checks: HarmonicCheck[];
+  xaMagnitude?: number;
+  projectedD?: number | null;
+  actualDRatio?: number | null;
   prz: { xa786: number | null; bcProjection: [number, number] | null; abEqualsCd: number | null; low: number; high: number };
 }
 
@@ -167,8 +268,10 @@ export interface PatternConfig {
   maxFlagBars: number;
   expireBars: number;
   fibProfile: "STRICT" | "STANDARD";
+  cypherProfile?: "CYPHER_STANDARD" | "CYPHER_STRICT_1272";
   clusterTimeOverlap: number;
   clusterPriceOverlap: number;
+  minAnchorSeparationBars: number;
   gartley: HarmonicRatios;
   cypher: HarmonicRatios;
 }
@@ -193,6 +296,9 @@ export interface DetectorContext {
   pivots: Pivot[];
   atr: number;
   config: PatternConfig;
+  contextAtr?: number;
+  windowBars?: number;
+  pivotScale?: "MICRO" | "NORMAL" | "MAJOR";
 }
 
 export interface FindPatternsInput {
@@ -201,6 +307,7 @@ export interface FindPatternsInput {
   candles: Candle[];
   previous?: DetectedPattern[];
   previousPrimaryId?: string | null;
+  includeDisabledFamilies?: boolean;
   debugLifecycle?: boolean;
   viewFrom?: number;
   viewTo?: number;

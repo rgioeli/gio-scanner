@@ -1,0 +1,82 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Bull Flag geometry certification > GEOMETRY A–F owned correction, full actual span, no pole fill 1`] = `
+{
+  "actual": [
+    33,
+    49,
+  ],
+  "actualFill": {
+    "max": 49,
+    "min": 33,
+    "n": 34,
+  },
+  "anchors": [
+    {
+      "i": 12,
+      "role": "IMPULSE_START",
+    },
+    {
+      "i": 32,
+      "role": "IMPULSE_END",
+    },
+    {
+      "i": 32,
+      "role": "UPPER_1",
+    },
+    {
+      "i": 36,
+      "role": "UPPER_2",
+    },
+    {
+      "i": 43,
+      "role": "LOWER_1",
+    },
+    {
+      "i": 46,
+      "role": "LOWER_2",
+    },
+  ],
+  "confirmation": "AWAITING_CONFIRMATION",
+  "correctionStart": 33,
+  "formation": "VALIDATED",
+  "impulse": [
+    12,
+    32,
+  ],
+  "projectedFill": {
+    "max": 65,
+    "min": 49,
+    "n": 34,
+  },
+  "projection": [
+    49,
+    65,
+  ],
+  "readiness": "PROJECTABLE",
+  "structureSpans": [
+    {
+      "span": [
+        12,
+        32,
+      ],
+      "tag": "impulse",
+    },
+    {
+      "span": [
+        32,
+        49,
+      ],
+      "tag": "flag-upper",
+    },
+    {
+      "span": [
+        43,
+        49,
+      ],
+      "tag": "flag-lower",
+    },
+  ],
+  "type": "bull_flag",
+}
+`;

@@ -32,7 +32,7 @@ function stub(partial: Partial<DetectedPattern> & Pick<DetectedPattern, "id" | "
     whatWouldInvalidate: [],
     confirmationRequirement: "",
     breakdown: [],
-    geometry: { lines: [], zones: [] },
+    geometry: { drawingComplete: true, anchors: [], lines: [], actualFillPolygon: [], projectedFillPolygon: [], zones: [] },
     stage: 4,
     stageCount: 6,
     detectedAt: partial.startTime,
@@ -98,19 +98,16 @@ describe("display relevance", () => {
     expect(plan.primary?.id).toBe("live");
   });
 
-  it("History Mode displays markers and clicking expands exactly one pattern", () => {
+  it("never draws more than one chart overlay", () => {
     const now = 50_000;
     const a = stub({ id: "a", type: "gartley", formation: "VALIDATED", quality: 80, startTime: 1, endTime: 10 });
     const b = stub({ id: "b", type: "cypher", formation: "VALIDATED", quality: 77, startTime: 20, endTime: 30 });
     const history = planDisplay([a, b], "history", null, 80, now, 100);
-    expect(history.overlays.every((o) => o.render === "marker")).toBe(true);
+    expect(history.overlays).toHaveLength(1);
     const expanded = planDisplay([a, b], "history", "a", 80, now, 100);
-    expect(expanded.overlays.filter((o) => o.render === "full")).toHaveLength(1);
-    expect(expanded.overlays.find((o) => o.render === "full")?.pattern.id).toBe("a");
-    expect(expanded.overlays.find((o) => o.pattern.id === "a")?.showLevels).toBe(true);
-    const collapsed = planDisplay([a, b], "history", null, 80, now, 100);
-    expect(collapsed.overlays.find((o) => o.pattern.id === "a")?.render).toBe("marker");
-    expect(collapsed.overlays.find((o) => o.pattern.id === "a")?.showLevels).toBe(false);
+    expect(expanded.overlays).toHaveLength(1);
+    expect(expanded.overlays[0]?.render).toBe("full");
+    expect(expanded.overlays[0]?.pattern.id).toBe("a");
   });
 
   it("overlapping detections cluster and a competing interpretation can be selected", () => {
@@ -121,7 +118,8 @@ describe("display relevance", () => {
     expect(clusters).toHaveLength(1);
     const plan = planDisplay([g, c, w], "focus", "c", 40, 40, 100);
     expect(plan.overlays[0]?.pattern.id).toBe("c");
-    expect(plan.overlays[0]?.cluster.map((p) => p.id).sort()).toEqual(["c", "g", "w"]);
+    expect(plan.overlays).toHaveLength(1);
+    expect(plan.overlays[0]?.cluster.map((p) => p.id)).toEqual(["c"]);
   });
 
   it("does not promote a wedge whose trendlines run backwards across the viewport", () => {
