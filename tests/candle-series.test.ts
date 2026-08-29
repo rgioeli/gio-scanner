@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAlignedLivePrice, applyLivePrice, canonicalizeCandles, klineTimeToMs, mergeCandleSeries, toChartBars } from "../lib/data/candle-series";
+import { applyAlignedLivePrice, applyLivePrice, canonicalizeCandles, contiguousTail, hasCandleGap, klineTimeToMs, mergeCandleSeries, stableContiguousSeries, toChartBars } from "../lib/data/candle-series";
 import { mergeClientCandles, readClientCandles, writeClientCandles } from "../lib/data/client-candle-store";
 import { candle } from "./fixtures";
 
@@ -74,6 +74,52 @@ describe("candle series integrity", () => {
     ];
     const bars = toChartBars(rows);
     expect(bars).toHaveLength(1);
+  });
+
+  it("short live tip after a stall updates overlapping bars without wiping history", () => {
+    const step = 900_000;
+    const start = Math.floor(1_700_000_000_000 / step) * step;
+    const hist = Array.from({ length: 120 }, (_, i) => candle(start + i * step, 100, 101, 99, 100));
+    const tip = [
+      candle(hist.at(-1)!.time, 100, 105, 99, 104),
+      candle(hist.at(-1)!.time + step * 3, 110, 111, 109, 110),
+    ];
+    const merged = mergeCandleSeries(hist, tip, "15m", "tail");
+    expect(merged.length).toBe(120);
+    expect(merged.at(-1)!.time).toBe(hist.at(-1)!.time);
+    expect(merged.at(-1)!.close).toBe(104);
+  });
+
+  it("stableContiguousSeries keeps the long body when the tip is a short orphan", () => {
+    const step = 900_000;
+    const start = Math.floor(1_700_000_000_000 / step) * step;
+    const body = Array.from({ length: 80 }, (_, i) => candle(start + i * step, 100, 101, 99, 100));
+    const orphan = [candle(start + 120 * step, 110, 111, 109, 110)];
+    const kept = stableContiguousSeries([...body, ...orphan], "15m");
+    expect(kept.length).toBe(80);
+    expect(kept.at(-1)!.time).toBe(body.at(-1)!.time);
+  });
+
+  it("merge refuses to keep a multi-bucket hole between stale hist and live tip", () => {
+    const step = 900_000;
+    const start = Math.floor(1_700_000_000_000 / step) * step;
+    const hist = Array.from({ length: 80 }, (_, i) => candle(start + i * step, 100, 101, 99, 100));
+    const tipStart = hist.at(-1)!.time + step * 20;
+    const tip = Array.from({ length: 60 }, (_, i) => candle(tipStart + i * step, 110, 111, 109, 110));
+    const merged = mergeCandleSeries(hist, tip, "15m", "tail");
+    expect(hasCandleGap(merged, "15m")).toBe(false);
+    expect(merged.at(-1)!.time).toBe(tip.at(-1)!.time);
+    expect(merged.length).toBeGreaterThanOrEqual(48);
+  });
+
+  it("contiguousTail keeps only the newest continuous run", () => {
+    const step = 900_000;
+    const start = Math.floor(1_700_000_000_000 / step) * step;
+    const older = Array.from({ length: 40 }, (_, i) => candle(start + i * step, 100, 101, 99, 100));
+    const newer = Array.from({ length: 30 }, (_, i) => candle(start + (60 + i) * step, 110, 111, 109, 110));
+    const tail = contiguousTail([...older, ...newer], "15m");
+    expect(tail).toHaveLength(30);
+    expect(tail[0]!.time).toBe(newer[0]!.time);
   });
 });
 

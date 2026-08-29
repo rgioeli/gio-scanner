@@ -1,4 +1,4 @@
-import { MAX_CANDLE_HISTORY, TIMEFRAME_MS } from "@/lib/timeframes";
+﻿import { MAX_CANDLE_HISTORY, TIMEFRAME_MS } from "@/lib/timeframes";
 import type { Candle, Timeframe } from "@/lib/types";
 
 /** MarginPad/Binance kline times may be seconds, ms, or µs. Chart series is always ms. */
@@ -57,6 +57,63 @@ export function canonicalizeCandles(rows: Candle[], timeframe: Timeframe): Candl
   return [...byBucket.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
 }
 
+/** True when any adjacent pair jumps more than one timeframe bucket. */
+export function hasCandleGap(rows: Candle[], timeframe: Timeframe, maxSkip = 1): boolean {
+  if (rows.length < 2) return false;
+  const limit = TIMEFRAME_MS[timeframe] * (maxSkip + 0.5);
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i]!.time - rows[i - 1]!.time > limit) return true;
+  }
+  return false;
+}
+
+/**
+ * Keep the newest contiguous run (ending at the latest bar).
+ * Drops stale disconnected history that would draw overlapping/broken charts.
+ */
+export function contiguousTail(rows: Candle[], timeframe: Timeframe, maxSkip = 1): Candle[] {
+  const series = canonicalizeCandles(rows, timeframe);
+  if (series.length < 2) return series;
+  const limit = TIMEFRAME_MS[timeframe] * (maxSkip + 0.5);
+  let start = 0;
+  for (let i = series.length - 1; i > 0; i--) {
+    if (series[i]!.time - series[i - 1]!.time > limit) {
+      start = i;
+      break;
+    }
+  }
+  return series.slice(start);
+}
+
+/**
+ * Prefer the longest contiguous run. If the newest tip is a short orphan after a gap,
+ * keep the longer hydrated body instead of wiping the chart down to 1–few bars.
+ */
+export function stableContiguousSeries(rows: Candle[], timeframe: Timeframe, maxSkip = 1): Candle[] {
+  const series = canonicalizeCandles(rows, timeframe);
+  if (series.length < 2) return series;
+  const tip = contiguousTail(series, timeframe, maxSkip);
+  if (tip.length >= Math.max(48, Math.floor(series.length * 0.5))) return tip;
+
+  const limit = TIMEFRAME_MS[timeframe] * (maxSkip + 0.5);
+  let bestStart = 0;
+  let bestLen = 1;
+  let runStart = 0;
+  for (let i = 1; i < series.length; i++) {
+    if (series[i]!.time - series[i - 1]!.time > limit) {
+      const len = i - runStart;
+      if (len >= bestLen) {
+        bestLen = len;
+        bestStart = runStart;
+      }
+      runStart = i;
+    }
+  }
+  const tailLen = series.length - runStart;
+  if (tailLen >= bestLen) return series.slice(runStart);
+  return series.slice(bestStart, bestStart + bestLen);
+}
+
 function sameEpoch(a: Candle[], b: Candle[], timeframe: Timeframe): boolean {
   if (!a.length || !b.length) return true;
   const a0 = a[0]!.time;
@@ -67,7 +124,7 @@ function sameEpoch(a: Candle[], b: Candle[], timeframe: Timeframe): boolean {
   return Math.min(a1, b1) + slack >= Math.max(a0, b0);
 }
 
-/** Hydrate or extend history. Never replace a long series with a short/partial page. */
+/** Hydrate or extend history. Never create multi-bucket holes that break chart rendering. */
 export function mergeCandleSeries(
   current: Candle[],
   incoming: Candle[],
@@ -76,29 +133,64 @@ export function mergeCandleSeries(
 ): Candle[] {
   const hist = canonicalizeCandles(current, timeframe);
   const inc = canonicalizeCandles(incoming, timeframe);
-  if (!inc.length) return hist;
-  if (!hist.length) return inc;
-  if (!sameEpoch(hist, inc, timeframe)) return hist;
+  if (!inc.length) return contiguousTail(hist, timeframe);
+  if (!hist.length) return contiguousTail(inc, timeframe);
+  if (!sameEpoch(hist, inc, timeframe)) {
+    return contiguousTail(inc.at(-1)!.time >= hist.at(-1)!.time ? inc : hist, timeframe);
+  }
+
+  const bucket = TIMEFRAME_MS[timeframe];
 
   if (mode === "prepend") {
     const oldest = hist[0]!.time;
     const older = inc.filter((c) => c.time < oldest);
-    return canonicalizeCandles([...older, ...hist], timeframe);
+    return contiguousTail(canonicalizeCandles([...older, ...hist], timeframe), timeframe);
   }
 
   if (mode === "tail" || inc.length < hist.length * 0.5) {
-    const bucket = TIMEFRAME_MS[timeframe];
-    const mutableFrom = hist[hist.length - 1]!.time - bucket * 2;
+    const histEnd = hist[hist.length - 1]!.time;
+    const newestInc = inc[inc.length - 1]!.time;
+    if (newestInc > histEnd + bucket * 1.5) {
+      const tip = contiguousTail(inc, timeframe);
+      // Long tip can replace a disconnected stale history.
+      if (tip.length >= Math.max(48, Math.floor(hist.length * 0.5))) {
+        return protectHistory(hist, tip);
+      }
+      // Short live poll after a stall: update overlapping bars only.
+      // Never append disconnected tip bars — that used to wipe history down to 1 candle.
+      const merged = new Map(hist.map((c) => [c.time, c]));
+      for (const candle of inc) {
+        if (candle.time < histEnd - bucket * 2 || candle.time > histEnd) continue;
+        const prev = merged.get(candle.time);
+        if (!prev) continue;
+        merged.set(candle.time, mergeSameBucket(prev, candle));
+      }
+      return [...merged.values()].sort((a, b) => a.time - b.time);
+    }
+    const mutableFrom = histEnd - bucket * 2;
     const merged = new Map(hist.map((c) => [c.time, c]));
     for (const candle of inc) {
       if (candle.time < mutableFrom) continue;
+      // Only accept brand-new bars when they are the next bucket (no hole).
+      if (candle.time > histEnd + bucket * 1.5) continue;
       const prev = merged.get(candle.time);
       merged.set(candle.time, prev ? mergeSameBucket(prev, candle) : candle);
     }
-    return protectHistory(hist, [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY));
+    return [...merged.values()].sort((a, b) => a.time - b.time).slice(-MAX_CANDLE_HISTORY);
   }
 
-  return protectHistory(hist, canonicalizeCandles([...hist, ...inc], timeframe));
+  const union = canonicalizeCandles([...hist, ...inc], timeframe);
+  if (hasCandleGap(union, timeframe)) {
+    const histTail = contiguousTail(hist, timeframe);
+    const incTail = contiguousTail(inc, timeframe);
+    const unionTail = contiguousTail(union, timeframe);
+    const candidates = [histTail, incTail, unionTail].sort(
+      (a, b) => (b.at(-1)?.time ?? 0) - (a.at(-1)?.time ?? 0) || b.length - a.length,
+    );
+    return protectHistory(hist, candidates[0]!);
+  }
+
+  return protectHistory(hist, union);
 }
 
 /** Refuse a poll/quote that would throw away an already-hydrated history. */

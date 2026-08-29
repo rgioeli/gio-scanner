@@ -83,14 +83,15 @@ async function fetchKlinePage(base: string, interval: string, endMs?: number): P
   }
 }
 
-function chartKlinePages(timeframe: Timeframe, limit: number): number {
+function chartKlinePages(timeframe: Timeframe, limit: number, pagingOlder: boolean): number {
   if (limit <= 24) return 1;
-  // Ensure MA Strategy (~270 bars) and chart history can paginate past a single short page.
-  const minForLimit = Math.max(3, Math.ceil(limit / 80) + 1);
-  if (timeframe === "1d") return Math.max(8, minForLimit);
-  if (timeframe === "4h") return Math.max(16, minForLimit);
-  if (timeframe === "1h") return Math.max(24, minForLimit);
-  return Math.max(40, minForLimit);
+  // MarginPad tip pages are typically ~1000 bars. Strategy windows fit in one tip pull.
+  if (!pagingOlder && limit <= 1_000) return 1;
+  if (pagingOlder && limit <= 1_000) return 2;
+  const minForLimit = Math.max(2, Math.ceil(limit / 900) + 1);
+  if (timeframe === "1d") return Math.min(40, Math.max(4, minForLimit));
+  if (timeframe === "4h" || timeframe === "1h") return Math.min(50, Math.max(4, minForLimit));
+  return Math.min(40, minForLimit);
 }
 
 export async function fetchMarginPadChartCandles(
@@ -98,20 +99,45 @@ export async function fetchMarginPadChartCandles(
   timeframe: Timeframe,
   query: CandleQuery = {},
 ): Promise<Candle[]> {
-  const base = symbol.replace(/USDT$/i, "").toUpperCase();
   const limit = Math.min(query.limit ?? MAX_CANDLE_HISTORY, MAX_CANDLE_HISTORY);
+
+  // MarginPad's native interval=30 returns hourly-spaced bars (same payload as 60).
+  // Treating those as 30m creates a gap between every bar and collapses history to 1 candle.
+  // Prefer 15m→30m (≈500 bars from a 1000-bar tip page). Fall back to 5m only if needed.
+  if (timeframe === "30m") {
+    const from15 = await fetchMarginPadChartCandles(symbol, "15m", {
+      before: query.before,
+      limit: Math.min(MAX_CANDLE_HISTORY, Math.max(limit * 2, 540)),
+    });
+    let rebuilt = canonicalizeCandles(resampleFiveMinuteBars(from15, "30m"), "30m");
+    // Only pay for a 5m rebuild when 15m clearly cannot fill the strategy window.
+    if (rebuilt.length < Math.min(limit, 48)) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const from5 = await fetchMarginPadChartCandles(symbol, "5m", {
+        before: query.before,
+        limit: Math.min(MAX_CANDLE_HISTORY, Math.max(limit * 6, 1_000)),
+      });
+      const alt = canonicalizeCandles(resampleFiveMinuteBars(from5, "30m"), "30m");
+      if (alt.length > rebuilt.length) rebuilt = alt;
+    }
+    return rebuilt.slice(-limit);
+  }
+
+  const base = symbol.replace(/USDT$/i, "").toUpperCase();
   const interval = MARGINPAD_INTERVAL[timeframe];
   const fetched: Candle[] = [];
   const seen = new Set<number>();
 
   let end = query.before;
   let pages = 0;
-  const maxPages = chartKlinePages(timeframe, limit);
+  const maxPages = chartKlinePages(timeframe, limit, end != null);
   while (fetched.length < limit && pages < maxPages) {
-    if (pages > 0) await new Promise((resolve) => setTimeout(resolve, 80));
+    if (pages > 0) await new Promise((resolve) => setTimeout(resolve, limit <= 600 ? 15 : 60));
     let page = await fetchKlinePage(base, interval, end);
+    // Older-page misses are common on MarginPad; fail fast instead of multi-second retries.
+    if (!page.length && end != null && pages === 0) break;
     if (!page.length && end != null) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 120));
       page = await fetchKlinePage(base, interval, end);
     }
     pages += 1;
@@ -124,19 +150,35 @@ export async function fetchMarginPadChartCandles(
       added += 1;
     }
     fetched.sort((a, b) => a.time - b.time);
+    // Stop once the canonical tip covers the request — don't chase empty older pages.
+    if (canonicalizeCandles(fetched, timeframe).length >= limit) break;
     const oldest = page[0]!.time;
     const newest = page[page.length - 1]!.time;
     const span = Math.max(TIMEFRAME_MS[timeframe], newest - oldest);
     if (end != null && oldest - TIMEFRAME_MS[timeframe] >= end && added === 0) break;
     end = oldest - (added === 0 ? span : TIMEFRAME_MS[timeframe]);
-    if (added === 0) {
-      if (pages > 2) break;
-      continue;
-    }
+    if (added === 0) break;
     if (page.length < 20) break;
   }
 
   const series = canonicalizeCandles(fetched, timeframe).slice(-limit);
+  // If a native interval is sparse/gapped (provider quirk), rebuild from the next finer TF.
+  if (
+    timeframe !== "1m" &&
+    timeframe !== "5m" &&
+    series.length < Math.min(48, Math.floor(limit * 0.35))
+  ) {
+    const finer: Timeframe | null =
+      timeframe === "15m" ? "5m" : timeframe === "1h" ? "15m" : timeframe === "4h" ? "1h" : timeframe === "1d" ? "4h" : null;
+    if (finer) {
+      const source = await fetchMarginPadChartCandles(symbol, finer, {
+        before: query.before,
+        limit: Math.min(MAX_CANDLE_HISTORY, limit * Math.ceil(TIMEFRAME_MS[timeframe] / TIMEFRAME_MS[finer]) + 16),
+      });
+      const rebuilt = canonicalizeCandles(resampleFiveMinuteBars(source, timeframe), timeframe).slice(-limit);
+      if (rebuilt.length > series.length) return rebuilt;
+    }
+  }
   return series;
 }
 

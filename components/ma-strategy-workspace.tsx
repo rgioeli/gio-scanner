@@ -8,11 +8,18 @@ import { ArrowLeft, Search } from "lucide-react";
 import {
   applyClientLivePrice,
   ensureClientCandles,
+  prependClientHistory,
   prefetchClientTimeframes,
   readClientCandles,
   refreshClientTail,
 } from "@/lib/data/client-candle-store";
-import { MA_HISTORY_BARS, MA_REQUIRED_CLOSED_BARS } from "@/lib/strategies/ma/config";
+import {
+  MA_CHART_BOOTSTRAP_BARS,
+  MA_CHART_HISTORY_BARS,
+  MA_CHART_PREPEND_BARS,
+  MA_HISTORY_BARS,
+  MA_REQUIRED_CLOSED_BARS,
+} from "@/lib/strategies/ma/config";
 import { evaluateMaStrategy } from "@/lib/strategies/ma/evaluate";
 import { countClosedCandles } from "@/lib/strategies/ma/readiness";
 import { higherTfContext, mtfDirectionMap } from "@/lib/strategies/ma/summary";
@@ -20,7 +27,7 @@ import { longTermLabel, shortTermLabel, stateDirection, stateLabel, stateTone } 
 import type { MaStrategyResult } from "@/lib/strategies/ma/types";
 import { evaluateMaBounce } from "@/lib/strategies/ma-bounce/evaluate";
 import type { MaBounceResult } from "@/lib/strategies/ma-bounce/types";
-import { ALL_TIMEFRAMES } from "@/lib/timeframes";
+import { ALL_TIMEFRAMES, TIMEFRAME_MS } from "@/lib/timeframes";
 import type { Candle, MarketInstrument, MarketSnapshot, Timeframe } from "@/lib/types";
 
 const MaChart = dynamic(() => import("@/components/ma-chart").then((m) => m.MaChart), { ssr: false });
@@ -101,6 +108,9 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
   const historyReady = useRef(false);
   const lastEval = useRef<string | null>(null);
   const appliedUrl = useRef(`${initialSymbol.toUpperCase()}:${initialTf}`);
+  const prependInflight = useRef(false);
+  const hydratedAt = useRef(0);
+  const atMaxHistory = candles.length >= MA_CHART_HISTORY_BARS;
 
   useEffect(() => {
     const sym = (search.get("symbol") ?? initialSymbol).toUpperCase();
@@ -123,6 +133,7 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
       setCandles(cached);
       historyReady.current = true;
       setHydrated(true);
+      hydratedAt.current = Date.now();
       setLoading(false);
     } else {
       setCandles([]);
@@ -166,11 +177,13 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
     setError(null);
     setLoading(true);
     historyReady.current = false;
+    prependInflight.current = false;
 
     const cached = readClientCandles(symbol, timeframe);
-    if (cached.length) {
+    if (cached.length >= 48) {
       setCandles(cached);
       setHydrated(true);
+      hydratedAt.current = Date.now();
       if (countClosedCandles(cached) >= MA_REQUIRED_CLOSED_BARS) {
         historyReady.current = true;
         setLoading(false);
@@ -178,7 +191,8 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
     }
 
     void (async () => {
-      const rows = await ensureClientCandles(symbol, timeframe, MA_HISTORY_BARS);
+      // Same bar budget for every coin/TF: strategy + chart share MA_HISTORY_BARS.
+      const rows = await ensureClientCandles(symbol, timeframe, MA_CHART_BOOTSTRAP_BARS);
       if (cancelled || epoch !== seriesEpoch.current || candleTf.current !== timeframe) return;
       if (!rows.length) {
         setError("Market data temporarily unavailable");
@@ -186,10 +200,17 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
         return;
       }
       setCandles(rows);
-      historyReady.current = countClosedCandles(rows) >= MA_REQUIRED_CLOSED_BARS || rows.length >= MA_HISTORY_BARS;
       setHydrated(true);
+      hydratedAt.current = Date.now();
       setLoading(false);
-      prefetchClientTimeframes(symbol, timeframe, MA_HISTORY_BARS);
+      historyReady.current =
+        countClosedCandles(rows) >= MA_REQUIRED_CLOSED_BARS || rows.length >= MA_HISTORY_BARS;
+
+      // Defer secondary TF warm-up so it does not contend with the active chart fill.
+      window.setTimeout(() => {
+        if (cancelled || epoch !== seriesEpoch.current) return;
+        prefetchClientTimeframes(symbol, timeframe, MA_HISTORY_BARS);
+      }, 4_000);
     })();
 
     const timer = window.setInterval(() => {
@@ -205,6 +226,42 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
       window.clearInterval(timer);
     };
   }, [symbol, timeframe]);
+
+  const onVisibleRange = useCallback(
+    (from: number, to: number) => {
+      if (!hydrated || !candles.length || atMaxHistory || prependInflight.current) return;
+      // Let the strategy window settle before chasing older MarginPad pages.
+      if (Date.now() - hydratedAt.current < 5_000) return;
+      if (candles.length < MA_HISTORY_BARS) return;
+      const oldest = candles[0];
+      const newest = candles[candles.length - 1];
+      if (!oldest || !newest) return;
+      // fitContent / full-history view makes `from` sit on the oldest bar and would
+      // otherwise kick off an automatic 5k-bar hydrate that freezes the page.
+      const visibleSpan = Math.max(to - from, 1);
+      const seriesSpan = Math.max(newest.time - oldest.time, 1);
+      if (visibleSpan > seriesSpan * 0.82) return;
+      if (from > oldest.time + 3 * TIMEFRAME_MS[timeframe]) return;
+
+      const cached = readClientCandles(symbol, timeframe);
+      if (cached.length > candles.length && cached[0]!.time < oldest.time) {
+        setCandles(cached);
+        return;
+      }
+
+      prependInflight.current = true;
+      const epoch = seriesEpoch.current;
+      void prependClientHistory(symbol, timeframe, oldest.time - 1, MA_CHART_PREPEND_BARS)
+        .then((rows) => {
+          if (epoch !== seriesEpoch.current || candleTf.current !== timeframe || !rows.length) return;
+          setCandles(rows);
+        })
+        .finally(() => {
+          prependInflight.current = false;
+        });
+    },
+    [hydrated, candles, atMaxHistory, symbol, timeframe],
+  );
 
   useEffect(() => {
     if (!hydrated) return;
@@ -229,7 +286,8 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
     const last = candles[candles.length - 1]!;
     const closedTime = candles.length > 1 ? candles[candles.length - 2]!.time : last.time;
     const closedCount = countClosedCandles(candles);
-    const key = `${symbol}:${timeframe}:${seriesEpoch.current}:${candles.length}:${closedCount}:${closedTime}:${last.high}:${last.low}:${last.close}`;
+    // Ignore history-length churn from background prepends for strategy re-eval keying on live bar.
+    const key = `${symbol}:${timeframe}:${seriesEpoch.current}:${closedTime}:${last.high}:${last.low}:${last.close}:${closedCount >= MA_REQUIRED_CLOSED_BARS ? "ready" : closedCount}`;
     if (lastEval.current === key) return;
     lastEval.current = key;
     const result = evaluateMaStrategy({
@@ -243,57 +301,90 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
   }, [candles, symbol, timeframe, hydrated, error]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || countClosedCandles(candles) < 60) return;
     let cancelled = false;
-    void (async () => {
-      const c1 = timeframe === "1m" ? candles : await ensureClientCandles(symbol, "1m", MA_HISTORY_BARS);
-      if (cancelled || !c1.length) return;
-      const loadTf = async (tf: "5m" | "15m" | "30m") => {
-        if (timeframe === tf && selected) return selected;
-        const rows = await ensureClientCandles(symbol, tf, MA_HISTORY_BARS);
-        return evaluateMaStrategy({ symbol, timeframe: tf, candles: rows });
-      };
-      const [r5, r15, r30] = await Promise.all([loadTf("5m"), loadTf("15m"), loadTf("30m")]);
-      if (cancelled) return;
-      setBounce(
-        evaluateMaBounce({
-          symbol,
-          candles1m: c1,
-          htf: { "5m": r5, "15m": r15, "30m": r30 },
-        }),
-      );
-    })();
+    // Bounce needs 1m/5m/15m/30m — wait so it does not starve the active chart bootstrap.
+    const start = window.setTimeout(() => {
+      void (async () => {
+        const c1 = timeframe === "1m" ? candles : await ensureClientCandles(symbol, "1m", MA_HISTORY_BARS);
+        if (cancelled || !c1.length) return;
+        const [r5, r15, r30] = await Promise.all([
+          timeframe === "5m" && selected
+            ? Promise.resolve(selected)
+            : ensureClientCandles(symbol, "5m", MA_HISTORY_BARS).then((rows) =>
+                evaluateMaStrategy({ symbol, timeframe: "5m", candles: rows }),
+              ),
+          timeframe === "15m" && selected
+            ? Promise.resolve(selected)
+            : ensureClientCandles(symbol, "15m", MA_HISTORY_BARS).then((rows) =>
+                evaluateMaStrategy({ symbol, timeframe: "15m", candles: rows }),
+              ),
+          timeframe === "30m" && selected
+            ? Promise.resolve(selected)
+            : ensureClientCandles(symbol, "30m", MA_HISTORY_BARS).then((rows) =>
+                evaluateMaStrategy({ symbol, timeframe: "30m", candles: rows }),
+              ),
+        ]);
+        if (cancelled) return;
+        setBounce(
+          evaluateMaBounce({
+            symbol,
+            candles1m: c1,
+            htf: { "5m": r5, "15m": r15, "30m": r30 },
+          }),
+        );
+      })();
+    }, 2_500);
     return () => {
       cancelled = true;
+      window.clearTimeout(start);
     };
-  }, [symbol, timeframe, candles, hydrated, selected]);
+    // Re-run on symbol/TF hydrate — not on every live candle tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol, timeframe, hydrated, selected?.ready]);
 
   const refreshMtf = useCallback(async (sym: string, selectedTf: Timeframe, epoch: number) => {
     const next: MaStrategyResult[] = [];
+    // Sequential: parallel 7× history fetches starve the active chart on MarginPad.
     for (const tf of ALL_TIMEFRAMES) {
-      const rows = await ensureClientCandles(sym, tf, MA_HISTORY_BARS);
       if (epoch !== seriesEpoch.current) return;
+      const cached = readClientCandles(sym, tf);
+      let rows = cached;
+      if (countClosedCandles(cached) < MA_REQUIRED_CLOSED_BARS) {
+        rows = await ensureClientCandles(sym, tf, MA_HISTORY_BARS);
+        // One retry only for collapsed tips (not merely slightly short).
+        if (countClosedCandles(rows) < 48) {
+          rows = await ensureClientCandles(sym, tf, MA_HISTORY_BARS);
+        }
+      }
       if (!rows.length) continue;
       next.push(evaluateMaStrategy({ symbol: sym, timeframe: tf, candles: rows }));
+      if (epoch !== seriesEpoch.current) return;
+      setResults(next.slice());
+      setDirectionMap(mtfDirectionMap(next));
+      setContext(higherTfContext(selectedTf, next));
     }
-    if (epoch !== seriesEpoch.current) return;
-    setResults(next);
-    setDirectionMap(mtfDirectionMap(next));
-    setContext(higherTfContext(selectedTf, next));
   }, []);
 
   useEffect(() => {
+    if (!hydrated || loading) return;
     const epoch = seriesEpoch.current;
-    void refreshMtf(symbol, timeframe, epoch);
+    // Wait until the active chart has had a chance to finish its first fill.
+    const start = window.setTimeout(() => {
+      void refreshMtf(symbol, timeframe, epoch);
+    }, 3_000);
     const timer = window.setInterval(() => {
       for (const tf of ALL_TIMEFRAMES) {
         if (tf === candleTf.current) continue;
         void refreshClientTail(symbol, tf);
       }
       void refreshMtf(symbol, candleTf.current, seriesEpoch.current);
-    }, 12_000);
-    return () => window.clearInterval(timer);
-  }, [symbol, refreshMtf, timeframe]);
+    }, 30_000);
+    return () => {
+      window.clearTimeout(start);
+      window.clearInterval(timer);
+    };
+  }, [symbol, refreshMtf, timeframe, hydrated, loading]);
 
   useEffect(() => {
     if (!selected) return;
@@ -304,6 +395,9 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
         label: "…",
         direction: "neutral" as const,
         tone: "INSUFFICIENT_DATA" as const,
+        readiness: undefined,
+        requiredClosedBars: undefined,
+        availableClosedBars: undefined,
       }));
       const rows = base.map((row) =>
         row.timeframe === timeframe
@@ -315,6 +409,9 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
                 : (selected.strongestCurrentEvent?.label ?? selected.reason ?? stateLabel(selected.state)),
               direction: stateDirection(selected.state),
               tone: selected.state,
+              readiness: selected.readiness,
+              requiredClosedBars: selected.requiredClosedBars,
+              availableClosedBars: selected.availableClosedBars,
             }
           : row,
       );
@@ -422,7 +519,14 @@ export function MaStrategyWorkspace({ initialSymbol, initialTf }: { initialSymbo
           {loading && !candles.length ? <div className="ma-empty">Loading live candles…</div> : null}
           {candles.length ? (
             <>
-              <MaChart seriesKey={`${symbol}:${timeframe}`} candles={candles} result={selected} bounce={timeframe === "1m" ? bounce : null} />
+              <MaChart
+                seriesKey={`${symbol}:${timeframe}`}
+                candles={candles}
+                result={selected}
+                bounce={timeframe === "1m" ? bounce : null}
+                onVisibleRange={onVisibleRange}
+              />
+              {atMaxHistory ? <p className="ma-note">Maximum historical range reached (5,000 candles)</p> : null}
               <section className="ma-map">
                 <h2>MA Direction Map</h2>
                 <div className="ma-map-grid">

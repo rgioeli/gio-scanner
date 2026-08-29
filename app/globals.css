@@ -156,7 +156,107 @@ button { cursor: pointer; }
 .ma-note { color: #71717a; font-size: 12px; }
 .ma-chart-wrap { border: 1px solid #27272a; border-radius: 12px; overflow: hidden; background: #0b0f14; }
 .ma-legend { display: flex; gap: 14px; padding: 10px 12px; font-size: 12px; border-bottom: 1px solid #1f2937; }
+.ma-chart-body { display: flex; }
+.ma-chart-stage { position: relative; flex: 1; min-width: 0; }
 .ma-chart-host { width: 100%; height: 460px; }
+.ma-draw-toolbar {
+  position: absolute;
+  left: 8px;
+  top: 10px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(15, 20, 27, 0.92);
+  border: 1px solid #2a3541;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.ma-draw-btn {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #a1a1aa;
+  cursor: pointer;
+  padding: 0;
+}
+.ma-draw-btn:hover { background: #1a222c; color: #e4e4e7; }
+.ma-draw-btn.active { background: #243041; border-color: #3b4a5c; color: #fafafa; }
+.ma-draw-btn.danger:hover { background: rgba(244, 63, 94, 0.12); color: #fb7185; }
+.ma-draw-btn:disabled { opacity: 0.35; cursor: default; }
+.ma-draw-sep { height: 1px; margin: 2px 4px; background: #2a3541; }
+.ma-draw-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.ma-draw-overlay.drawing,
+.ma-draw-overlay.dragging {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.ma-draw-overlay.dragging { cursor: move; }
+.ma-draw-svg { width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ma-draw-trend,
+.ma-draw-fib-line {
+  pointer-events: stroke;
+  cursor: move;
+}
+.ma-draw-trend { stroke: #38bdf8; stroke-width: 1; fill: none; }
+.ma-draw-trend.muted { stroke: rgba(161, 161, 170, 0.65); stroke-width: 1; stroke-dasharray: 4 3; }
+.ma-draw-trend.preview { stroke: #7dd3fc; stroke-dasharray: 5 4; }
+.ma-draw-trend.hit,
+.ma-draw-fib-line.hit { stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+.ma-draw-anchor { fill: #0b0f14; stroke: #fbbf24; stroke-width: 1; pointer-events: auto; cursor: move; }
+.ma-draw-fib-line { stroke: rgba(251, 191, 36, 0.55); stroke-width: 1; }
+.ma-draw-fib-line.key { stroke: rgba(251, 191, 36, 0.95); stroke-width: 1; }
+.ma-draw-fib-line.ext { stroke: rgba(167, 139, 250, 0.7); }
+.ma-draw-fib-line.ext.key { stroke: rgba(196, 181, 253, 0.95); }
+.ma-draw-fib-label { fill: #a1a1aa; font-size: 10px; font-family: ui-sans-serif, system-ui, sans-serif; pointer-events: none; }
+.selected .ma-draw-trend { stroke: #7dd3fc; }
+.selected .ma-draw-fib-line { stroke-opacity: 1; }
+.ma-draw-menu {
+  position: absolute;
+  z-index: 8;
+  min-width: 120px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #12171e;
+  border: 1px solid #2a3541;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+.ma-draw-menu button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #fca5a5;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ma-draw-menu button:hover { background: rgba(244, 63, 94, 0.12); }
+.ma-draw-status {
+  position: absolute;
+  left: 56px;
+  bottom: 10px;
+  z-index: 6;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(15, 20, 27, 0.9);
+  border: 1px solid #2a3541;
+  color: #d4d4d8;
+  font-size: 11px;
+  pointer-events: none;
+}
 .ma-map { border: 1px solid #27272a; border-radius: 12px; padding: 14px; background: #09090b; }
 .ma-map h2 { margin: 0 0 12px; font-size: 14px; color: #fafafa; }
 .ma-map-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }

@@ -34,8 +34,16 @@ export const MA_HISTORY_SAFETY_BUFFER = 20;
 export const MA_REQUIRED_CLOSED_BARS =
   MA_LONGEST_PERIOD + Math.max(MA_SLOPE_LOOKBACK, MA_CROSS_LOOKBACK, MA_CONVERGENCE_BARS) + MA_HISTORY_SAFETY_BUFFER;
 
-/** Fetch/window size (includes room for one forming bar). */
+/** Fetch/window size for strategy evaluation (includes room for one forming bar). */
 export const MA_HISTORY_BARS = MA_REQUIRED_CLOSED_BARS + 8;
+
+/**
+ * Chart + strategy share the same bar count per timeframe.
+ * Every coin/TF evaluates against MA_HISTORY_BARS closed+forming candles.
+ */
+export const MA_CHART_BOOTSTRAP_BARS = MA_HISTORY_BARS;
+export const MA_CHART_HISTORY_BARS = 5_000;
+export const MA_CHART_PREPEND_BARS = 1_000;
 
 export const MA_APPROACH_MAX_PCT = 0.45;
 export const MA_APPROACH_MAX_ATR = 0.55;
